@@ -206,8 +206,8 @@ class ReminderDeliveryTest {
         val first = LocalDate.of(2026, 1, 1).toEpochDay()
         val target = LocalDate.of(2242, 9, 15)
         val start = target.atTime(12, 0).atZone(z).toInstant().toEpochMilli()
-        val segment = DailySegment(first, 12 * 60, z.id, 0)
-        store.apply(TaskAdd(TaskInput("Series", ref = "daily")), SetSchedule("@daily", SchedulePattern.Daily(listOf(segment))),
+        val segment = SeriesSegment(first, 12 * 60, z.id, 0)
+        store.apply(TaskAdd(TaskInput("Series", ref = "daily")), SetSchedule("@daily", SchedulePattern.Series(listOf(segment))),
             TaskAdd(TaskInput("Earlier", ref = "one")), once("@one", start - 600_000L))
         val id = store.state().queue.single { it.title == "Series" }.id
         val key = OccurrenceKey.Schedule(id, target.toEpochDay())
@@ -219,7 +219,7 @@ class ReminderDeliveryTest {
         assertEquals("Earlier", next(from).occurrence.title)
         val tomorrow = key.copy(originalDay = target.plusDays(1).toEpochDay())
         assertEquals(tomorrow, next(start).occurrence.key)
-        store.apply(SetOccurrenceOverride(tomorrow, EditScope.THIS, interval = ExactInterval(start + 10_000, start + 10_000)))
+        store.apply(SetOccurrenceOverride(tomorrow, EditScope.THIS, OccurrenceEdit.MoveThis(ExactInterval(start + 10_000, start + 10_000))))
         assertEquals(tomorrow, next(from).occurrence.key)
         store.apply(SetOccurrenceCompletion(tomorrow, true))
         assertEquals("Earlier", next(from).occurrence.title)

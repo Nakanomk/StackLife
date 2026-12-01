@@ -20,16 +20,23 @@ internal fun validateBackupEvent(event:ChatEvent) {
         val ids=HashSet<String>(); for(n in ns) { require(n.id.isNotBlank() && ids.add(n.id) && n.title.isNotBlank() && n.minutes>=0 && n.x.isFinite() && n.y.isFinite()); (n.link as? GraphLink.Occurrence)?.let { date(it.originalDate) } }
     }
     fun overlap(o:Overlap) { require(o.endMillis>=o.startMillis); o.course?.let(::course) }
+    fun schedule(s:ScheduleSummary) {
+        require(s.id.isNotBlank() && (s.role == null || s.role.scheduleId == s.id))
+        when (val p=s.pattern) {
+            is SchedulePattern.Once -> { require(s.role==null); validInterval(p.interval) }
+            is SchedulePattern.Series -> require(p.segments.all { it.validFor(s.role) })
+        }
+    }
     fun snapshot(s:ChangeSnapshot?) { when(s) {
         null,is AppearanceSnapshot,is RestorePolicySnapshot,is KeepRestoredFramesSnapshot -> Unit
         is TaskSnapshot -> require(s.title.isNotBlank() && s.minutes>=0)
         is QueueSnapshot -> require(s.items.all { it.id.isNotBlank() && it.title.isNotBlank() } && s.items.map { it.id }.distinct().size==s.items.size)
-        is FrameSnapshot -> for(i in s.items) { require(i.originalPosition>=0 && i.minutes>=0 && i.title.isNotBlank()); i.occurrenceDay?.let(::date); require((i.startMillis==null)==(i.endMillis==null)); if(i.startMillis!=null) require(requireNotNull(i.endMillis)>=i.startMillis) }
+        is FrameSnapshot -> for(i in s.items) { require(i.originalPosition>=0 && i.minutes>=0 && i.title.isNotBlank()); i.occurrenceDay?.let(::date); i.schedule?.let(::schedule); require((i.startMillis==null)==(i.endMillis==null)); if(i.startMillis!=null) require(requireNotNull(i.endMillis)>=i.startMillis) }
         is GraphSnapshot -> { nodes(s.nodes); GoalDag(s.nodes.associateBy { it.id },s.edges) }
         is GoalGenerationSnapshot -> { require(s.order.isNotEmpty()); nodes(s.order) }
         is CountdownSnapshot -> require(s.value.problem()==null)
         is ScheduleSnapshot -> { ZoneId.of(s.zone); require(s.startMillis<=s.endMillis); s.overlaps.forEach(::overlap) }
-        is SeriesSnapshot -> require(s.explicitExceptions>=0)
+        is SeriesSnapshot -> { require(s.explicitExceptions>=0); schedule(s.schedule); s.first?.let(::validInterval) }
         is OccurrenceSnapshot -> { ZoneId.of(s.zone); key(s.key) }
         is ReminderSnapshot -> { val who=s.subject; if(who is ReminderSubject.Occurrence) key(who.key) }
         is RoutineTimeSnapshot -> require(s.minute==null || s.minute in 0..1439)

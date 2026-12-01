@@ -250,18 +250,27 @@ private fun PlannerNavigation(model: WorkspaceViewModel, assistant: AssistantMod
     }
     var offerGuide by rememberSaveable { mutableStateOf(firstRunGuide && initialDetail == null && reminder == null && preferences.onboardingVersion == 0) }
     LaunchedEffect(offerGuide) { if (offerGuide) { offerGuide = false; if (stack.last() == Home) navigate(Guidance) } }
+    var widgetCourseKey by rememberSaveable { mutableStateOf<String?>(null) }
     val notifications = rememberCoroutineScope()
     LaunchedEffect(reminder) {
         val target = reminder ?: return@LaunchedEffect
         val zone = ZoneId.systemDefault()
         val state = model.read<OccurrenceView>(PlannerQuery.Occurrence(target.key,zone)).first()
-        val occurrence = (state as? ReadState.Loaded)?.value?.occurrence
+        val view = (state as? ReadState.Loaded)?.value
+        val occurrence = view?.occurrence
         if (occurrence != null) {
             val hidden = Destination.TODAY !in preferences.appearance.visible
             if (!hidden) while (stack.size > 1) origins.pop(stack.removeAt(stack.lastIndex).motionKey())
             if (hidden) navigate(Feature(Destination.TODAY)) else if (stack.last() != Home) navigate(Home)
             selectedDate = java.time.Instant.ofEpochMilli(occurrence.startMillis).atZone(zone).toLocalDate().toEpochDay()
             revealIdentity = occurrence.key.storageKey()
+            widgetCourseKey=null
+            if (target.widgetDetail) when(val key=occurrence.key) {
+                is OccurrenceKey.Course -> { widgetCourseKey=key.storageKey(); revealIdentity=null }
+                is OccurrenceKey.Schedule -> navigate(io.github.nakanomk.stacklife.today.SlotEditorKey(key.scheduleId,occurrence.title,requireNotNull(selectedDate),zone.id,
+                    ((occurrence.endMillis-occurrence.startMillis)/60_000L).coerceIn(if (occurrence.point) 0L else 1L,Int.MAX_VALUE.toLong()).toInt(),
+                    view.revision,key,occurrence.role))
+            }
             if (!hidden && destination != Destination.TODAY) {
                 destination = Destination.TODAY
                 occurrenceVisit++ // Only switch the root pager when the target is on another tab.
@@ -304,7 +313,9 @@ private fun PlannerNavigation(model: WorkspaceViewModel, assistant: AssistantMod
                     },
                     onEdit = navigate, onSettings = { navigate(Preferences) }, revealKey = revealKey,
                     onRevealed = { located -> if (revealIdentity == located.storageKey()) revealIdentity = null }, onAdd = { navigate(AddTask) },
-                    todayVisit = todayVisit.takeIf { front && dayCanLand }, currentDate = local.date)
+                    todayVisit = todayVisit.takeIf { front && dayCanLand }, currentDate = local.date,
+                    requestedCourse = remember(widgetCourseKey) { widgetCourseKey?.let { Json.decodeFromString<OccurrenceKey>(it) as? OccurrenceKey.Course } },
+                    onCourseOpened={ widgetCourseKey=null })
                 Destination.WORKSPACE -> WorkspacePanel(model) { workspace ->
                     WorkspaceScreen(workspace, model, { navigate(TaskDetail(it)) }, { navigate(FrameDetail(it)) },
                         { navigate(Preferences) }, if (front) shared else noCardBounds, frames, { frames = it },
@@ -358,7 +369,12 @@ private fun PlannerNavigation(model: WorkspaceViewModel, assistant: AssistantMod
                     })
                 }
                 entry<CreateFrame> { TaskEditor(model, back, createFrame = true) }
-                entry<AddTask> { TaskEditor(model, back) }
+                entry<AddTask> { TaskEditor(model, back, onPlaced = { item ->
+                    back(); selectedDate = java.time.Instant.ofEpochMilli(item.startMillis).atZone(local.zone).toLocalDate().toEpochDay()
+                    revealIdentity = item.key.storageKey()
+                    if (Destination.TODAY in preferences.appearance.visible) { destination = Destination.TODAY; occurrenceVisit++ }
+                    else navigate(Feature(Destination.TODAY))
+                }) }
                 entry<NoteEditorKey> { key -> NoteEditorScreen(key, model, back) }
                 entry<ImportCourses> { PrivateScreen(privateScreens) {
                     CourseImportScreen(model, back) { id -> courseSelection = CourseSelection(id, 1); back() }
@@ -390,7 +406,7 @@ private fun PlannerNavigation(model: WorkspaceViewModel, assistant: AssistantMod
                     val task = view.source
                     if (task == null || key.frameId != null && task.frameId != key.frameId) MissingDetail(stringResource(R.string.ui_edit_task),
                         stringResource(if (key.frameId == null) R.string.graph_source_removed else R.string.ui_task_not_in_frame), back)
-                    else TaskEditor(model, back, original = QueueTask(key.id, task.title, task.notes, task.minutes, task.schedule, task.icon),
+                    else TaskEditor(model, back, original = QueueTask(key.id, task.title, task.notes, task.minutes, task.schedule, task.icon, task.scheduleDefaults),
                         frameId = key.frameId, expectedRevision = key.revision ?: rememberSaveable { view.revision })
                 } }
                 entry<FrameDetail> { key ->

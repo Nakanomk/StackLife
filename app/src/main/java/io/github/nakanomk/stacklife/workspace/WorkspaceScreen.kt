@@ -127,7 +127,7 @@ internal fun WorkspaceScreen(
                     }, onCreateFrame, cardBounds, top, bottom, shown.revision, actions, flight)
                     else QueueList(shown.queue, queueScroll, actions, onTask, cardBounds, top, bottom + taskFabClearance, shown.revision,
                         flight, queueSelection, selection) { ids, checked ->
-                        actions.start(PlannerCommand.FramePush(taskIds = ids),
+                        actions.start(PlannerCommand.FramePush(taskIds = ids, expectedRevision = shown.revision),
                             WorkspaceTransfer(owner, shown, null, queueScroll.visibleCards(gutter), checked))
                     }
                 }
@@ -208,9 +208,10 @@ private fun ReceiptRow(shown: WorkspaceViewModel.Feedback, enabled: Boolean, may
     }.padding(start = 16.dp, end = 4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(when (effect) {
-                is WorkspaceEffect.Pushed -> stringResource(R.string.ui_pushed)
+                is WorkspaceEffect.Pushed -> "${stringResource(R.string.ui_pushed)} · ${effect.taskIds.size}"
                 is WorkspaceEffect.Restored -> if (shown.kept) uiText("History kept", "已保留历史") else uiText("Restored to queue", "已恢复到队列")
-                is WorkspaceEffect.Removed -> uiText("Removed from queue", "已移出队列")
+                is WorkspaceEffect.Removed -> uiText("Tasks deleted: ${effect.taskIds.size}", "已删除 ${effect.taskIds.size} 项任务")
+                is WorkspaceEffect.FinishedQueueTasks -> uiText("Tasks finished: ${effect.taskIds.size}", "已完成 ${effect.taskIds.size} 项任务")
                 is WorkspaceEffect.DeletedHistory -> uiText("History deleted", "已删除历史")
             }, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
             IconButton(onClick = onDismiss, enabled = enabled, modifier = Modifier.size(48.dp),
@@ -267,8 +268,16 @@ private fun QueueList(
     val settledSource = if (source != null && order != tasks) null else source
     // null means ordinary browsing: the primary action saves the entire visible queue.
     var selection by selectionState
+    var retirement by rememberSaveable { mutableStateOf<TaskRetirement?>(null) }
     val action = rememberSubmission(actions) {
+        retirement = null
         if (it == SaveOutcome.APPLIED) selection = null else order = tasks
+    }
+    retirement?.let { ConfirmTaskRetirement(it, action) { retirement = null } }
+    val selected = departingSelection ?: selection
+    val checkedIds = remember(selected) { selected?.toHashSet() }
+    val unavailable = remember(tasks, checkedIds) {
+        if (checkedIds.isNullOrEmpty()) 0 else checkedIds.size - tasks.count { it.id in checkedIds }
     }
     val drags = remember { MutableInteractionSource() }
     val reorder = rememberReorderableLazyListState(scroll) { from, to ->
@@ -289,21 +298,37 @@ private fun QueueList(
         contentPadding = dockListPadding(topClearance, bottomClearance), verticalArrangement = listSpacing) {
         item {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                val selected = departingSelection ?: selection
                 Box(Modifier.weight(1f)) { CardMetadata {
                     if (selected == null) {
                         Text(stringResource(R.string.queue_unfinished_count, tasks.size))
                         Text(stringResource(R.string.queue_estimate_minutes, tasks.sumOf { it.minutes.toLong() }))
                     } else Text(stringResource(R.string.ui_selected_count, selected.size))
                 } }
-                if (tasks.size > 1 || selected != null) TextButton(modifier = Modifier.testTag("queue-select"), enabled = !action.busy,
+                if (tasks.isNotEmpty() || selected != null) TextButton(modifier = Modifier.testTag("queue-select"), enabled = !action.busy,
                     onClick = { selection = if (selected == null) arrayListOf() else null }) {
                     Text(if (selected == null) stringResource(R.string.ui_select_multiple) else stringResource(R.string.ui_cancel))
                 }
-                if (tasks.isNotEmpty()) ActionPill(if (selected == null) stringResource(R.string.ui_push) else stringResource(R.string.ui_push_selected),
-                    modifier = Modifier.testTag("queue-push"),
-                    enabled = !action.busy && (selected == null || selected.isNotEmpty()),
-                    onClick = { action.submit { push(selected ?: tasks.map { it.id }, selected) } })
+                if (selected == null && tasks.isNotEmpty()) ActionPill(stringResource(R.string.ui_push),
+                    modifier = Modifier.testTag("queue-push"), enabled = !action.busy,
+                    onClick = { action.submit { push(tasks.map { it.id }, null) } })
+            }
+            if (unavailable > 0 && !action.busy && retirement == null) Hint(uiText(
+                "No longer in this queue: $unavailable. Review your selection before trying again.",
+                "有 $unavailable 项已不在本队列中，请重新核对选择。"))
+            if (selected != null && checkedIds != null) Actions {
+                val all = selected.isNotEmpty() && checkedIds.size == tasks.size && unavailable == 0
+                SelectAllButton(all, enabled = !action.busy && tasks.isNotEmpty()) {
+                    selection = if (all) arrayListOf() else tasks.mapTo(ArrayList(tasks.size)) { it.id }
+                }
+                val enabled = !action.busy && selected.isNotEmpty()
+                ActionPill(stringResource(R.string.ui_push_selected), { action.submit { push(selected, selected) } },
+                    Modifier.testTag("queue-push"), enabled = enabled)
+                ActionPill(uiText("Finish selected", "完成所选"), {
+                    val series = tasks.count { it.id in checkedIds && it.schedule?.pattern is io.github.nakanomk.stacklife.planner.SchedulePattern.Series }
+                    retirement = TaskRetirement(selected, revision, finishSeries = series)
+                }, Modifier.testTag("queue-finish"), enabled = enabled)
+                ActionPill(uiText("Delete selected", "删除所选"), { retirement = TaskRetirement(selected, revision) },
+                    Modifier.testTag("queue-delete"), enabled = enabled)
             }
         }
         if (order.isEmpty()) item {
@@ -315,10 +340,9 @@ private fun QueueList(
             }
         }
         itemsIndexed(order, key = { _, task -> task.id }) { index, task ->
-            val selected = departingSelection ?: selection
             if (flight?.Reserve(false, task.id) == true) return@itemsIndexed
             if (selected != null) {
-                val checked = task.id in selected
+                val checked = checkedIds?.contains(task.id) == true
                 FrostedCard {
                     QueueCardBody(task, index, checked = checked, checkEnabled = !action.busy,
                         modifier = Modifier.toggleable(checked, enabled = !action.busy, role = Role.Checkbox) {

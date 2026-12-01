@@ -76,7 +76,7 @@ internal fun GapTaskEditor(plan: DayPlan, start: Long, end: Long, revision: Long
                     label = { Text("UTC${choice.id}") }, enabled = editable)
             }
             DurationWheelField(stringResource(R.string.today_duration_minutes), minutes, editable, Modifier.testTag("gap-duration")) { minutes = it }
-            ReminderRuleFields(subject, policy) { if (editable) ruleJson = Json.encodeToString(it) }
+            ReminderRuleFields(policy, allowInherit = true, allowAbsolute = true, enabled = editable) { if (editable) ruleJson = Json.encodeToString(it) }
             if (policy.inherit) for (rule in initialReminderPolicy.rules) Text(ReminderRuleLabel(rule.time), style = MaterialTheme.typography.bodyMedium)
             val valid = ScheduleReview(model, changes, revision)
             SideEffect { reviewed = valid }

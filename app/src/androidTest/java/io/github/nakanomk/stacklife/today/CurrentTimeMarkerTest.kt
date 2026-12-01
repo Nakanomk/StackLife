@@ -44,7 +44,7 @@ class CurrentTimeMarkerTest {
     private val day = PlannerQuery.Day(LocalDate.of(2026, 11, 1), ZoneId.of("America/New_York"))
     private val fixed = day.date.atTime(1, 30).atZone(day.zone).withLaterOffsetAtOverlap().toInstant().toEpochMilli()
     private val clock = mutableLongStateOf(fixed)
-    private val settings = mutableStateOf(Appearance(showNowLine = false, nowArrow = true))
+    private val settings = mutableStateOf(Appearance())
     private lateinit var scroll: ScrollState
     private var anchor = 0
     private var axisY = 0
@@ -116,7 +116,10 @@ class CurrentTimeMarkerTest {
     @Test fun theCentroidFollowsTimeAndScrollWithoutLeavingTheRail() {
         show()
         val x = px(96)
-        assertCentredTriangle(image(), x)
+        val default = image()
+        assertCentredTriangle(default, x)
+        for (col in x + px(14) until default.width - px(4)) assertFalse(ink(default, col, anchor))
+        ui.onNodeWithContentDescription(ui.activity.getString(R.string.today_now_at, "01:30 -05:00")).assertIsDisplayed()
         ui.runOnIdle { clock.longValue = fixed + 10 * 60_000L }; frames()
         ui.onNodeWithContentDescription(ui.activity.getString(R.string.today_now_at, "01:40 -05:00")).assertIsDisplayed()
         val moved = image()
@@ -149,6 +152,7 @@ class CurrentTimeMarkerTest {
         val base = image()
         val x = base.width - px(96)
         assertCentredTriangle(base, x)
+        for (col in px(4)..x - px(14)) assertFalse(ink(base, col, anchor))
         ui.runOnIdle { settings.value = settings.value.copy(showNowLine = true) }; frames()
         val both = image()
         for (col in px(4)..x - px(14)) {

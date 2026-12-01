@@ -25,7 +25,7 @@
     <string name="about_get_started">初次使用</string>
     <string name="about_guide_intro">在引导中选择要显示的页面、设置日常作息。首次使用时还可以添加入门示例。</string>
     <string name="about_help_workspace">中断手头的事，回来接着做</string>
-    <string name="about_help_workspace_body">被打断时，将整个队列或选中的任务压栈。回来后打开栈帧，就能编辑或恢复这些任务。\n\n栈帧取空后可在详情里删除。「清除历史」只清理已取空的栈帧，不删除原任务。</string>
+    <string name="about_help_workspace_body">可以把整个队列压栈，也可点「多选」压入、完成或删除勾选的任务。在队列中完成重复任务会结束整个系列。\n\n在栈帧里点「选择」，可恢复或删除所选任务。删除任务会取消其排程和提醒，但保留保存时的清单。「清除历史」只清理空帧。</string>
     <string name="about_help_today">给任务留出时间</string>
     <string name="about_help_today_body">把任务拖到时间轴，或点任务选择时间。时长为零表示一个时刻；遇到重叠的事件，点「+N 项」查看全部。\n\n勾选每日事件只完成这一次。编辑日程时可以添加多条提前提醒，也可以单独指定某次提醒的时刻。收不到提醒时，请在设置里检查通知权限。</string>
     <string name="about_help_graphs">从目标梳理步骤</string>

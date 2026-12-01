@@ -2,4 +2,5 @@
     android:minWidth="230dp" android:minHeight="160dp" android:minResizeWidth="180dp" android:minResizeHeight="136dp"
     android:targetCellWidth="3" android:targetCellHeight="2"
     android:updatePeriodMillis="0" android:initialLayout="@layout/widget_schedule"
+    android:previewImage="@drawable/widget_today_preview" android:previewLayout="@layout/widget_preview_today"
     android:description="@string/widget_today_description" android:resizeMode="horizontal|vertical" android:widgetCategory="home_screen" />

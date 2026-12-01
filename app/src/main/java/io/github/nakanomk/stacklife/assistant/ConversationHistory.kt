@@ -3,6 +3,8 @@ package io.github.nakanomk.stacklife.assistant
 import androidx.room.*
 import io.github.nakanomk.stacklife.i18n.uiText
 import io.github.nakanomk.stacklife.planner.PlannerChange
+import io.github.nakanomk.stacklife.planner.historyJson
+import io.github.nakanomk.stacklife.planner.upgradeV1Snapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -14,6 +16,13 @@ internal enum class HistoryRole { USER, ASSISTANT, NOTICE }
 
 @Serializable internal enum class ProposalStatus { PROPOSED, APPLIED, DISCARDED, STALE, FAILED }
 @Serializable internal data class ChatEvent(val status: ProposalStatus, val changes: List<PlannerChange>, val reason: String? = null)
+
+internal fun decodeChatEvent(version: Int, payload: String): ChatEvent = when (version) {
+    1 -> historyJson.decodeFromJsonElement(ChatEvent.serializer(), upgradeV1Snapshot(historyJson.parseToJsonElement(payload)))
+    2 -> historyJson.decodeFromString(payload)
+    else -> throw IllegalArgumentException("Unsupported chat event version")
+}
+internal data class ChatPayload(val payloadVersion: Int, val eventJson: String)
 
 internal data class ChatLine(val id: Long, val role: HistoryRole, val text: String = "",
     val attachments: List<ChatAttachment> = emptyList(), val event: ChatEvent? = null)
@@ -59,8 +68,8 @@ internal data class SavedChatLine(@Embedded val row: ConversationMessageRow,
     @Relation(parentColumn = "id", entityColumn = "messageId") val images: List<ConversationImageRow>,
     @Relation(parentColumn = "id", entityColumn = "messageId") val documents: List<ConversationDocumentRow>) {
     fun line(): ChatLine {
-        val event = if (row.payloadVersion == 1 && row.eventJson != null) try {
-            Json.decodeFromString<ChatEvent>(row.eventJson)
+        val event = if (row.eventJson != null) try {
+            decodeChatEvent(row.payloadVersion, row.eventJson)
         } catch (_: IllegalArgumentException) { null } else null
         val text = if (row.payloadVersion != 0 && event == null)
             uiText("This saved preview cannot be displayed.", "无法显示这条已保存的预览。") else row.text
@@ -90,8 +99,8 @@ internal abstract class ConversationHistory {
     @Query("SELECT * FROM conversation_messages WHERE conversationId = :id AND role IN ('USER', 'ASSISTANT') AND text != '' ORDER BY id DESC LIMIT :limit")
     abstract suspend fun recentDialogue(id: Long, limit: Int): List<ConversationMessageRow>
 
-    @Query("SELECT eventJson FROM conversation_messages WHERE eventJson IS NOT NULL AND (instr(eventJson, '\"backgroundId\"') > 0 OR instr(eventJson, '\"imageId\"') > 0)")
-    protected abstract suspend fun backgroundEvents(): List<String>
+    @Query("SELECT payloadVersion,eventJson FROM conversation_messages WHERE eventJson IS NOT NULL AND (instr(eventJson, '\"backgroundId\"') > 0 OR instr(eventJson, '\"imageId\"') > 0)")
+    protected abstract suspend fun backgroundEvents(): List<ChatPayload>
 
     suspend fun backgroundIds(): Set<String> = buildSet {
         fun collect(snapshot: io.github.nakanomk.stacklife.planner.ChangeSnapshot?) { when (snapshot) {
@@ -99,7 +108,7 @@ internal abstract class ConversationHistory {
             is io.github.nakanomk.stacklife.planner.AppearanceSnapshot -> addAll(snapshot.value.backgroundIds())
             else -> Unit
         } }
-        for (json in backgroundEvents()) for (change in Json.decodeFromString<ChatEvent>(json).changes) {
+        for ((version, json) in backgroundEvents()) for (change in decodeChatEvent(version,json).changes) {
             collect(change.before); collect(change.after)
         }
     }
@@ -143,10 +152,10 @@ internal abstract class ConversationHistory {
     open suspend fun propose(id: Long, event: ChatEvent): Long {
         require(event.status == ProposalStatus.PROPOSED && event.changes.isNotEmpty())
         return record(ConversationMessageRow(conversationId = id, role = HistoryRole.NOTICE, text = "",
-            payloadVersion = 1, eventJson = Json.encodeToString(event)))
+            payloadVersion = 2, eventJson = historyJson.encodeToString(event)))
     }
 
-    @Query("UPDATE conversation_messages SET eventJson = :payload WHERE id = :id AND role = 'NOTICE' AND payloadVersion = 1")
+    @Query("UPDATE conversation_messages SET eventJson = :payload WHERE id = :id AND role = 'NOTICE' AND payloadVersion = 2")
     abstract suspend fun updateEvent(id: Long, payload: String): Int
 
     private suspend fun record(row: ConversationMessageRow): Long {

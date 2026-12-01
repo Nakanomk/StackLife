@@ -18,7 +18,7 @@ internal class GraphLinkReader(db: PlannerDatabase) {
             is GraphLink.Task -> {
                 val task = graphs.linkableTask(link.taskId) ?: return null
                 LinkedSource(link, task.title, task.notes, task.minutes, task.owner, task.id, reader.load(task.id)?.summary(), null,
-                    frameId = task.frameId, queuePosition = task.queuePosition, icon = task.icon)
+                    frameId = task.frameId, queuePosition = task.queuePosition, icon = task.icon, scheduleDefaults = task.scheduleDefaultsJson.taskDefaults())
             }
             is GraphLink.Occurrence -> {
                 val series = reader.load(link.scheduleId) ?: return null
@@ -26,7 +26,7 @@ internal class GraphLinkReader(db: PlannerDatabase) {
                 val task = occurrence.taskId?.let { graphs.linkableTask(it) ?: return null }
                 LinkedSource(link, occurrence.title, occurrence.notes, task?.minutes ?: occurrence.elapsedMinutes(),
                     occurrence.owner, occurrence.taskId, series.summary(), occurrence,
-                    frameId = task?.frameId, queuePosition = task?.queuePosition, icon = occurrence.icon)
+                    frameId = task?.frameId, queuePosition = task?.queuePosition, icon = occurrence.icon, scheduleDefaults = task?.scheduleDefaultsJson?.taskDefaults() ?: neutralDefaults)
             }
         }
     }
@@ -67,10 +67,10 @@ internal class GraphLinkReader(db: PlannerDatabase) {
             // Here the user picked an original recurrence date, even if this instance moved away.
             val date = query.date.toEpochDay()
             val dailyStart = items.size
-            for (row in graphs.dailyOn(date, owner, search)) {
+            for (row in graphs.seriesOn(date, owner, search)) {
                 val title = row.role?.label() ?: requireNotNull(row.title)
                 if (row.role != null && !title.contains(search, ignoreCase = true) && !row.id.contains(search)) continue
-                val start = row.movedStart ?: row.segment?.intervalOn(date, zone)?.startMillis ?: continue
+                val start = row.movedStart ?: row.segment?.domain()?.intervalOn(date, zone)?.startMillis ?: continue
                 if (total++ < query.offset || items.size == query.limit) continue
                 items.add(LinkCandidate(GraphLink.Occurrence(row.id, date), title, LinkState(row.owner, false, true, system = row.role != null),
                     linked = false, startMillis = start))

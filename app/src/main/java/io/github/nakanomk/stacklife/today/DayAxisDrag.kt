@@ -136,9 +136,10 @@ internal class AxisDrag(val scale: DayAxisScale, val scroll: ScrollState) {
             if (end < start || session is Pickup.End && end == start) null else {
                 val interval = ExactInterval(start, end)
                 val key = session.source.key
-                SlotDrop(interval, if (key.originalDay == null) PlannerCommand.SetSchedule(key.scheduleId,
+                SlotDrop(interval, if (session.source.originalStart == null) PlannerCommand.PlaceTask(key.scheduleId,start,scale.day.zone.id,
+                    session.source.durationMillis,expectedRevision=session.revision) else if (key.originalDay == null) PlannerCommand.SetSchedule(key.scheduleId,
                     SchedulePattern.Once(interval), expectedRevision = session.revision)
-                else PlannerCommand.SetOccurrenceOverride(key, EditScope.THIS, interval = interval, expectedRevision = session.revision))
+                else PlannerCommand.SetOccurrenceOverride(key, EditScope.THIS, OccurrenceEdit.MoveThis(interval), expectedRevision = session.revision))
             }
         }
     }

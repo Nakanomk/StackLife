@@ -40,7 +40,7 @@ class RoomPlannerApi(private val db: PlannerDatabase, private val importCalendar
     private val backupTables by lazy { BackupTables(db) }
     internal suspend fun exportBackupTables(parts: Set<BackupPart>, directory: java.io.File) =
         db.withTransaction { backupTables.export(parts, directory) }
-    internal fun readBackupTables(parts: Set<BackupPart>, directory: java.io.File) = backupTables.read(parts, directory)
+    internal fun readBackupTables(parts: Set<BackupPart>, directory: java.io.File, version: Int = 2) = backupTables.read(parts, directory, version)
     internal suspend fun planBackupTables(incoming: IncomingTables, photos: Map<String, String>, files: Map<String, String>) =
         db.withTransaction { backupTables.plan(incoming, photos, files) }
     internal suspend fun replaceBackupTables(incoming: IncomingTables, photos: Map<String, String>, files: Map<String, String>,
@@ -87,12 +87,14 @@ class RoomPlannerApi(private val db: PlannerDatabase, private val importCalendar
                         val p = agenda.policy(query.subject)
                         ReminderView(settings.revision, p, agenda.effectiveRules(query.subject, p))
                     }
+                    is PlannerQuery.Upcoming -> db.upcoming(query,settings.revision)
                     is PlannerQuery.Day -> {
                         val start = query.startMillis; val end = query.endMillis
                         val tasks = reader.between(start, end, query.zone)
                         val rows = if (start < end) courses.intersecting(start,end) else emptyList()
                         val occupied = CourseOccupancy(rows,tasks).courses
-                        val fixed = rows.mapIndexedTo(ArrayList(rows.size)) { i,row -> row.agenda(false, occupied[i]) }
+                        val colors = CourseIndices(courses)
+                        val fixed = rows.mapIndexedTo(ArrayList(rows.size)) { i,row -> colors.apply(row.agenda(false, occupied[i])) }
                         reader.markCompleted(fixed)
                         val all = ArrayList<AgendaOccurrence>(fixed.size + tasks.size)
                         all.addAll(tasks)
@@ -173,7 +175,7 @@ class RoomPlannerApi(private val db: PlannerDatabase, private val importCalendar
         return items.map { (item,current) ->
             val saved = item.savedSchedule()
             FrameEntry(item.taskId,item.originalPosition,item.title,item.notes,item.minutes,saved?.schedule,
-                current?.view(loaded[current.id]?.summary()), item.referenceOnly, item.occurrenceDay, saved?.occurrenceInterval, item.icon)
+                current?.view(loaded[current.id]?.summary()), item.referenceOnly, item.occurrenceDay, saved?.occurrenceInterval, item.icon, item.scheduleDefaultsJson.taskDefaults())
         }
     }
 
@@ -261,7 +263,7 @@ class RoomPlannerApi(private val db: PlannerDatabase, private val importCalendar
                     CommitResult.Applied(revision, UUID.randomUUID().toString(), overlappingSchedule = overlap)
                 }
                 if (applied is CommitResult.Applied && keep) keptHistory = true
-                else { refresh = applied is CommitResult.Applied && token.restoresSchedule; activeReceipt = null }
+                else { refresh = applied is CommitResult.Applied && token.recheckReminders; activeReceipt = null }
                 applied
             }
         } catch (e: InvalidCommand) {

@@ -81,7 +81,7 @@ internal fun ReminderRulesEditor(model: WorkspaceViewModel, subject: ReminderSub
             }
             val edit: @Composable (ReminderPolicy) -> Unit = { editing ->
                 Column {
-                    ReminderRuleFields(subject, editing, enabled = !submission.busy, showHeading = !courseDefault) { draft = Json.encodeToString(it) }
+                    ReminderRuleFields(editing, subject is ReminderSubject.Occurrence, subject is ReminderSubject.Occurrence, enabled = !submission.busy, title = if (courseDefault) null else heading(subject)) { draft = Json.encodeToString(it) }
                     val command = remember(subject, editing, revision) { PlannerCommand.SetReminders(subject, editing, revision) }
                     var valid by remember(command, view.revision) { mutableStateOf(false) }
                     var issue by remember(command, view.revision) { mutableStateOf<String?>(null) }
@@ -133,12 +133,13 @@ internal fun ReminderRulesEditor(model: WorkspaceViewModel, subject: ReminderSub
 
 /** Local-only fields: canceling the enclosing schedule editor never writes a rule. */
 @Composable
-internal fun ReminderRuleFields(subject: ReminderSubject, policy: ReminderPolicy, enabled: Boolean = true,
-    showHeading: Boolean = true, onChange: (ReminderPolicy) -> Unit) = key(subject) {
+internal fun ReminderRuleFields(policy: ReminderPolicy, allowInherit: Boolean, allowAbsolute: Boolean, enabled: Boolean = true,
+    title: String? = stringResource(R.string.reminder_rules), inheritLabel: String = stringResource(R.string.reminder_inherit),
+    onChange: (ReminderPolicy) -> Unit) {
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     Column {
-        if (showHeading) Text(heading(subject), style = MaterialTheme.typography.titleMedium)
-        if (subject is ReminderSubject.Occurrence) CheckRow(stringResource(R.string.reminder_inherit), policy.inherit, enabled = enabled) {
+        if (title != null) Text(title, style = MaterialTheme.typography.titleMedium)
+        if (allowInherit) CheckRow(inheritLabel, policy.inherit, enabled = enabled) {
             editing = null; onChange(ReminderPolicy(!policy.inherit, emptyList()))
         }
         if (!policy.inherit) {
@@ -147,7 +148,7 @@ internal fun ReminderRuleFields(subject: ReminderSubject, policy: ReminderPolicy
             TextButton(onClick = { editing = UUID.randomUUID().toString() }, enabled = enabled) { Text(stringResource(R.string.reminder_add)) }
             editing?.let { id -> key(id) {
                 val old = policy.rules.firstOrNull { it.id == id }
-                RuleDialog(old, subject is ReminderSubject.Occurrence, policy.rules, { editing = null }, remove = {
+                RuleDialog(old, allowAbsolute, policy.rules, { editing = null }, remove = {
                     onChange(policy.copy(rules = policy.rules.filterNot { it.id == id })); editing = null
                 }) { time ->
                     val rule = ReminderRule(id, time)

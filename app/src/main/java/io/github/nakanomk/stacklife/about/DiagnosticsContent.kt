@@ -24,6 +24,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.runtime.saveable.rememberSaveable
 import io.github.nakanomk.stacklife.R
+import io.github.nakanomk.stacklife.appearance.hasLiquidActionMaterial
 import io.github.nakanomk.stacklife.workspace.*
 
 @Composable
@@ -54,10 +55,11 @@ internal fun DiagnosticsContent(padding: PaddingValues) {
                         CaptureState.Recording -> MaterialTheme.colorScheme.primary
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     })
-                Button(onClick = { if (recording) AppDiagnostics.stop() else AppDiagnostics.start() },
-                    modifier = Modifier.testTag(if (recording) "about-stop-frames" else "about-start-frames"), enabled = !busy) {
-                    Text(stringResource(if (recording) R.string.about_stop else R.string.about_start))
-                }
+                val label = stringResource(if (recording) R.string.about_stop else R.string.about_start)
+                val target = Modifier.testTag(if (recording) "about-stop-frames" else "about-start-frames")
+                val toggle: () -> Unit = { if (recording) AppDiagnostics.stop() else AppDiagnostics.start() }
+                if (hasLiquidActionMaterial()) ActionPill(label, toggle, target, enabled = !busy, prominent = true)
+                else Button(onClick = toggle, modifier = target, enabled = !busy) { Text(label) }
                 val finished = capture as? CaptureState.Finished
                 if (finished != null) {
                     HorizontalDivider()
@@ -100,9 +102,9 @@ internal fun DiagnosticsContent(padding: PaddingValues) {
 private fun ExportAction(labelId: Int, tag: String, enabled: Boolean, action: () -> Unit) {
     val label = stringResource(labelId)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedButton(onClick = action, enabled = enabled, modifier = Modifier.weight(1f, fill = false).testTag(tag)) {
-            Text(label)
-        }
+        val target = Modifier.weight(1f, fill = false).testTag(tag)
+        if (hasLiquidActionMaterial()) ActionPill(label, action, target, enabled)
+        else OutlinedButton(onClick = action, enabled = enabled, modifier = target) { Text(label) }
         SettingInfo(stringResource(R.string.about_export_hint), title = label)
     }
 }

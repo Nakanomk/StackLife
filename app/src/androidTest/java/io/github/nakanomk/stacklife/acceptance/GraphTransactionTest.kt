@@ -66,7 +66,7 @@ class GraphTransactionTest {
         val ready = store.proposal(GraphCreate("关联", "g"),
             *Array(53) { TaskAdd(TaskInput(label, ref = "t$it")) },
             exact("@t0", start.toOffsetDateTime(), 0),
-            SetSchedule("@t1", SchedulePattern.Daily(listOf(DailySegment(monday.toEpochDay(), start.hour * 60 + start.minute,
+            SetSchedule("@t1", SchedulePattern.Series(listOf(SeriesSegment(monday.toEpochDay(), start.hour * 60 + start.minute,
                 campusZone.id, 0, monday.toEpochDay())))),
             FramePush("旧栈", listOf("@t2")), TaskFinish("@t3"), TaskRemove("@t52"),
             CourseImport(store.api.stageCourseImport(term, listOf(course))))
@@ -179,7 +179,7 @@ class GraphTransactionTest {
     @Test fun datedLinksKeepOriginalDayAcrossMovesAndCompleteExactlyOneOccurrence() = runBlocking {
         val date = LocalDate.of(2026, 9, 7)
         val firstDay = date.toEpochDay()
-        val daily = SchedulePattern.Daily(listOf(DailySegment(firstDay, 12 * 60, campusZone.id, 30, firstDay + 1)))
+        val daily = SchedulePattern.Series(listOf(SeriesSegment(firstDay, 12 * 60, campusZone.id, 30, firstDay + 1)))
         val setup = store.proposal(TaskAdd(TaskInput("系列", ref = "series")), SetSchedule("@series", daily),
             GraphCreate("两次发生项", "g"), GraphPatch("@g", listOf(
                 LinkExisting(GraphLink.Occurrence("@series", firstDay), ref = "first"),
@@ -193,7 +193,7 @@ class GraphTransactionTest {
         }
         val moved = date.plusDays(1).atTime(13,0).atZone(campusZone)
         val instant = moved.toInstant().toEpochMilli()
-        store.apply(SetOccurrenceOverride(first.key(), EditScope.THIS, ExactInterval(instant, instant)),
+        store.apply(SetOccurrenceOverride(first.key(), EditScope.THIS, OccurrenceEdit.MoveThis(ExactInterval(instant, instant))),
             GraphPatch(g, listOf(EditNode(r.getValue("second"), title = "共享标题"), SetLinkedCompletion(r.getValue("first"), true))),
             GraphFrame(g, r.getValue("second"), "发生项快照"))
         val actual = page(g, moved.withZoneSameInstant(ZoneId.systemDefault()).toLocalDate(), LinkFilter.DAY, "共享标题")
@@ -227,7 +227,7 @@ class GraphTransactionTest {
     @Test fun systemOccurrencesHaveNoFakeTaskAndLinkKindNeverChangesWithTheSourceRule() = runBlocking {
         val date = LocalDate.of(2026, 9, 7)
         val day = date.toEpochDay()
-        val daily = SchedulePattern.Daily(listOf(DailySegment(day, 420, campusZone.id, 0)))
+        val daily = SchedulePattern.Series(listOf(SeriesSegment(day, 420, campusZone.id, 0)))
         val setup = store.proposal(GraphCreate("来源类型", "g"), TaskAdd(TaskInput("独立任务", ref = "t")),
             GraphPatch("@g", listOf(LinkExisting(GraphLink.Task("@t"), ref = "n"))))
         accept(setup)

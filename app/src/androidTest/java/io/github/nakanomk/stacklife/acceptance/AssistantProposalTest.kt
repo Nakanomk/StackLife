@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -34,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.nakanomk.stacklife.R
 import io.github.nakanomk.stacklife.StackLifeApp
 import io.github.nakanomk.stacklife.WorkspaceViewModel
 import io.github.nakanomk.stacklife.assistant.*
@@ -218,10 +220,12 @@ class AssistantProposalTest {
         val applied = history.observeMessages(thread).first().single { it.event != null }
         assertEquals(eventId, applied.id)
         assertEquals(proposed.event!!.copy(status = ProposalStatus.APPLIED), applied.event)
-        val eventJson = store.db.openHelper.readableDatabase.query("SELECT eventJson FROM conversation_messages WHERE id = ?", arrayOf(eventId)).use {
-            check(it.moveToFirst()); it.getString(0)
+        val eventJson = store.db.openHelper.readableDatabase.query("SELECT payloadVersion,eventJson FROM conversation_messages WHERE id = ?", arrayOf(eventId)).use {
+            check(it.moveToFirst()); assertEquals(2, it.getInt(0)); it.getString(1)
         }
-        assertEquals(setOf("status", "changes"), Json.parseToJsonElement(eventJson).jsonObject.keys)
+        val storedEvent = Json.parseToJsonElement(eventJson).jsonObject
+        assertEquals(setOf("status", "changes", "reason"), storedEvent.keys)
+        assertEquals(JsonNull, storedEvent.getValue("reason"))
         assertFalse(pending.proposalId in eventJson || "only-this-fixture" in eventJson || "call-" in eventJson)
         assertEquals(2, server.requestCount)
         val state = store.state(); val frame = state.frames.single()
@@ -847,6 +851,58 @@ class AssistantProposalTest {
         assertEquals(listOf("重新开始", "新会话"), assistant.state.value.lines.map { it.text })
     }
 
+    @Test fun attachmentHelpInHistoryIsIndependentOfPickingAndTracksLocalCapabilities() = runBlocking {
+        var launches = 0
+        attach(picker = documentPickerReturning { accepted ->
+            assertTrue(PDF_MIME in accepted)
+            launches++
+            null
+        })
+        connection.save("https://api.openai.com/v1", "gpt-5.4-mini", "fixture-only", supportsImages = true)
+        val history = store.db.conversationHistory()
+        val thread = history.sendUser(null, "Local", "Historical text", null, emptyList()).conversationId
+        tag("assistant-history").performClick()
+        tag("assistant-history-thread-$thread").performClick()
+        tag("history-reply-input").performTextReplacement("保留草稿")
+        fun text(id: Int) = ui.activity.getString(id)
+        fun info(id: Int) = await(hasContentDescription(ui.activity.getString(R.string.setting_info, text(id))) and hasClickAction())
+        val imageLimits = text(R.string.chat_image_limits)
+        val pdfLimits = text(R.string.chat_document_pdf_limits)
+        val locked = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val reader = launch(Dispatchers.IO) { connection.exclusive { locked.complete(Unit); release.await() } }
+        try {
+            withTimeout(5_000) { locked.await() }
+            tag("history-reply-attach").performClick()
+            tag("history-reply-pick-photos").assertTextEquals(text(R.string.chat_pick_images)).assertIsEnabled()
+            tag("history-reply-pick-document").assertTextEquals(text(R.string.chat_pick_document)).assertIsNotEnabled()
+            ui.onNodeWithText(imageLimits).assertDoesNotExist()
+            ui.onNodeWithText(text(R.string.chat_reading_capabilities)).assertDoesNotExist()
+            info(R.string.chat_pick_images).assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
+            await(hasText(imageLimits)).assertIsDisplayed()
+            ui.onNodeWithText(text(R.string.chat_reading_capabilities)).assertDoesNotExist()
+            inst.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            val documentInfo = info(R.string.chat_pick_document).assertIsEnabled()
+            inst.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_TAB)
+            documentInfo.performSemanticsAction(SemanticsActions.RequestFocus)
+            documentInfo.assertIsFocused().performKeyInput { pressKey(Key.Enter) }
+            await(hasText(text(R.string.chat_reading_capabilities))).assertIsDisplayed()
+            ui.onNodeWithText(imageLimits).assertDoesNotExist()
+        } finally { release.complete(Unit); reader.join() }
+        await(hasText(pdfLimits)).assertIsDisplayed()
+        await(hasText(text(R.string.ui_ok)) and hasClickAction()).performClick()
+        tag("history-reply-pick-document").assertIsEnabled()
+        ui.onNodeWithText(pdfLimits).assertDoesNotExist()
+        inst.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        tag("history-reply-input").assertTextContains("保留草稿")
+        assertEquals(0, launches)
+        tag("history-reply-attach").performClick()
+        await(hasTestTag("history-reply-pick-document") and isEnabled()).performClick()
+        assertEquals(1, launches)
+        assertEquals(0, server.requestCount)
+        assertEquals(1, history.observeMessages(thread).first().size)
+    }
+
     @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
     @Test fun documentOnlySendSurvivesCancellationAndHistoryContinuationDoesNotReplayFile() = runBlocking {
         val note = "unique-file-content/只在本轮发送"
@@ -856,7 +912,10 @@ class AssistantProposalTest {
                 uri
             })
             tag("assistant-attach").performClick()
+            ui.onNodeWithText("当前连接不支持 PDF", substring = true).assertDoesNotExist()
+            await(hasContentDescription(ui.activity.getString(R.string.setting_info, ui.activity.getString(R.string.chat_pick_document)))).performClick()
             await(hasText("当前连接不支持 PDF", substring = true))
+            await(hasText(ui.activity.getString(R.string.ui_ok)) and hasClickAction()).performClick()
             await(hasTestTag("assistant-pick-document") and isEnabled()).performClick()
             await(hasTestTag("assistant-send") and isEnabled())
         } // URI is no longer readable

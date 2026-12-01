@@ -23,6 +23,7 @@ open class StackLifeApplication : Application() {
         super.onCreate()
         if (connections.recoveryMarker.exists()) backupDevice.initialize()
         AppLocales.initialize(this)
+        io.github.nakanomk.stacklife.widget.WidgetPreviews.ensure(this)
         reminders.initialize()
         CoroutineScope(Dispatchers.IO).launch {
             try { attachments.recover() }

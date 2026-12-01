@@ -54,7 +54,7 @@ internal fun TodayRoute(
     model: WorkspaceViewModel, date: LocalDate, zone: ZoneId, onDate: (LocalDate) -> Unit,
     onEdit: (SlotEditorKey) -> Unit, onSettings: () -> Unit, revealKey: OccurrenceKey?, onRevealed: (OccurrenceKey) -> Unit, onAdd: () -> Unit,
     todayVisit: Int? = 0,
-    currentDate: LocalDate = LocalDate.now(zone),
+    currentDate: LocalDate = LocalDate.now(zone), requestedCourse: OccurrenceKey.Course? = null, onCourseOpened: () -> Unit = {},
 ) {
     var choosingDate by rememberSaveable { mutableStateOf(false) }
     val floatingTray = LocalAppearance.current.floatingDayTray
@@ -71,7 +71,7 @@ internal fun TodayRoute(
     }
     fun pageOf(day: LocalDate) = (day.toEpochDay() - firstDay.toEpochDay()).toInt()
     val page = pageOf(date)
-    val selection = rememberCalendarSelection(page, pageOf(lastDay) + 1, externalTarget = revealKey) { onDate(firstDay.plusDays(it.toLong())) }
+    val selection = rememberCalendarSelection(page, pageOf(lastDay) + 1, externalTarget = revealKey ?: requestedCourse) { onDate(firstDay.plusDays(it.toLong())) }
     val choose: (LocalDate) -> Unit = {
         if (it == LocalDate.now(zone)) positionedVisit = null
         selection.request(pageOf(it))
@@ -109,6 +109,12 @@ internal fun TodayRoute(
                     }
                 } else if (reading != null) SideEffect { reading = null }
                 val settled = todayVisit != null && index == page && !selection.pager.isScrollInProgress && selection.pager.currentPage == index
+                LaunchedEffect(settled,requestedCourse) {
+                    if (settled && requestedCourse != null) {
+                        reading=plan.occurrences.firstOrNull { it.key==requestedCourse }?.course?.occurrenceKey()
+                        onCourseOpened()
+                    }
+                }
                 val target = revealKey?.takeIf { settled }
                 val positionNow = settled && revealKey == null && positionedVisit != todayVisit
                 val placement = remember(query, plan.occurrences) { TimeGridPlacement(plan.occurrences, query.startMillis, query.endMillis) }
@@ -138,11 +144,22 @@ internal fun TodayRoute(
 
 @Composable
 private fun DayBody(
-    plan: DayPlan, placement: TimeGridPlacement, actions: WorkspaceActions, checkSlot: suspend (PlannerCommand) -> String?,
+    plan: DayPlan, placement: TimeGridPlacement, actions: WorkspaceViewModel, checkSlot: suspend (PlannerCommand) -> String?,
     editTray: (String) -> Unit, onEdit: (AgendaOccurrence) -> Unit, openCourse: (ScheduledCourse) -> Unit, onMore: (TimeGridPlacement.Overflow) -> Unit, onAdd: () -> Unit, positionNow: Boolean, revealKey: OccurrenceKey?, onPositioned: () -> Unit,
     top: Dp, clearance: Dp, trayOpen: Boolean, toggleTray: () -> Unit,
 ) {
-    val submission = rememberSubmission(actions)
+    var pendingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingStart by rememberSaveable { mutableLongStateOf(0L) }; var pendingRevision by rememberSaveable { mutableLongStateOf(0L) }
+    var pendingDuration by rememberSaveable { mutableStateOf<Long?>(null) }
+    val submission = rememberSubmission(actions) { if (it == io.github.nakanomk.stacklife.workspace.SaveOutcome.APPLIED) pendingId=null }
+    pendingId?.let { id ->
+        val command=PlannerCommand.PlaceTask(id,pendingStart,plan.day.zone.id,pendingDuration,expectedRevision=pendingRevision)
+        val batch=listOf(command); var valid by remember(command) { mutableStateOf(false) }
+        io.github.nakanomk.stacklife.appearance.PlannerAlertDialog(onDismissRequest={if (!submission.busy) pendingId=null},
+            title={Text(stringResource(R.string.today_schedule))},text={Column { val ready=ScheduleReview(actions,batch,pendingRevision); SideEffect { valid=ready } }},
+            confirmButton={TextButton(enabled=valid && !submission.busy && pendingRevision==plan.revision,onClick={submission.submit { actions.startReviewed(batch,pendingRevision) }}) {
+                Text(stringResource(R.string.today_save_slot)) }},dismissButton={TextButton(enabled=!submission.busy,onClick={pendingId=null}) {Text(stringResource(R.string.ui_cancel))}})
+    }
     val density = LocalDensity.current
     val type = MaterialTheme.typography
     val minCard = with(density) {
@@ -179,7 +196,11 @@ private fun DayBody(
         } else return@LaunchedEffect
         onPositioned()
     }
-    val send: (PlannerCommand) -> Unit = { submission.send(it) }
+    val send: (PlannerCommand) -> Unit = { command ->
+        if (command is PlannerCommand.PlaceTask && plan.tray.firstOrNull { it.id==command.id }?.scheduleDefaults != neutralDefaults) {
+            pendingStart=command.startMillis; pendingDuration=command.durationMillis; pendingRevision=command.expectedRevision; pendingId=command.id
+        } else submission.send(command)
+    }
     DragEffects(drag, checkSlot)
     Box(Modifier.fillMaxSize()) {
         val noticeSource = rememberPlannerBackdrop(drag.dropNotice != null)

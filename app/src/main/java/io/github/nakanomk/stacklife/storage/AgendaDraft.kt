@@ -38,6 +38,26 @@ internal class AgendaDraft(private val dao: ScheduleDao, private val courses: Co
         is OccurrenceKey.Course -> courses.stored(key.occurrence)?.agenda(dao.completed(key.storageKey()))
     } }
 
+    private val placements = HashMap<String, PlannerCommand.PlaceTask>()
+    fun place(cmd: PlannerCommand.PlaceTask, t: TaskRow) {
+        if (t.owner != Owner.QUEUE || current(t.id) != null) invalid("Select a queued task without a schedule.", "请选择尚未安排的队列任务。")
+        val defaults = cmd.defaultsOverride ?: t.scheduleDefaultsJson.taskDefaults()
+        val duration = cmd.durationMillis ?: t.minutes * 60_000L
+        require(duration >= 0)
+        val local = Instant.ofEpochMilli(cmd.startMillis).atZone(ZoneId.of(cmd.zoneId))
+        val rule = defaults.repeat
+        val pattern = if (rule == null) SchedulePattern.Once(ExactInterval(cmd.startMillis,Math.addExact(cmd.startMillis,duration))) else {
+            val day = local.toLocalDate().toEpochDay()
+            val mins = Math.toIntExact(Math.floorDiv(Math.addExact(duration,59_999L),60_000L))
+            val seg = SeriesSegment(day,local.hour*60+local.minute,cmd.zoneId,mins,rule=rule)
+            if (seg.intervalOn(day,zone) == null) invalid("This date has no occurrence. Change the date or rule.", "此日没有发生项，请修改日期或规则。")
+            SchedulePattern.Series(listOf(seg))
+        }
+        set(t.id,pattern,true)
+        placements[t.id] = cmd
+        reminders(ReminderSubject.Schedule(t.id),ReminderPolicy(false,defaults.reminders ?: initialReminderPolicy.rules))
+    }
+
     fun set(id: String, pattern: SchedulePattern?, enabled: Boolean) {
         val before = current(id)
         val role = before?.role
@@ -47,17 +67,17 @@ internal class AgendaDraft(private val dao: ScheduleDao, private val courses: Co
             if (before == null && t.owner != Owner.QUEUE) invalid("Only queued tasks may receive their first schedule.", "只能为在队任务首次安排日程。")
         }
         if (pattern == null && before == null) invalid("There is no schedule to clear.", "没有可取消的排程。")
-        if (pattern is SchedulePattern.Daily) {
-            if (role == null && pattern.segments.any { it.zone == null }) invalid("Choose a fixed time zone for a daily task.", "请为每日任务选择固定时区。")
+        if (pattern is SchedulePattern.Series) {
+            if (pattern.segments.any { !it.validFor(role) }) invalid("Tasks need a fixed zone; system routines repeat daily without a count.", "任务须选择固定时区；系统作息须每日重复且不限次数。")
         } else if (pattern != null && role != null) invalid("A system routine uses a daily schedule.", "系统作息使用每日系列。")
         if (pattern is SchedulePattern.Once) {
             for (v in listOf(pattern.interval.startMillis, pattern.interval.endMillis)) if (Instant.ofEpochMilli(v).atZone(zone).year !in 1..9999)
                 invalid("Choose a time in years 1–9999.", "请选择公元 1–9999 年内的时刻。")
         }
         val next = if (pattern == null) before?.takeIf { role != null }?.copy(enabled = false) else
-            ScheduleSummary(id, if (pattern is SchedulePattern.Daily) SchedulePattern.Daily(pattern.segments.toList()) else pattern, enabled, role)
+            ScheduleSummary(id, if (pattern is SchedulePattern.Series) SchedulePattern.Series(pattern.segments.toList()) else pattern, enabled, role)
         if (next == before) return
-        if (before?.pattern is SchedulePattern.Daily && next?.pattern !is SchedulePattern.Daily) clearExceptions(id) { true }
+        if (before?.pattern is SchedulePattern.Series && next?.pattern !is SchedulePattern.Series) clearExceptions(id) { true }
         roots[id] = next
         if (before == null && next != null) policies.putIfAbsent(ReminderSubject.Schedule(id), initialReminderPolicy)
         if (next == null) policies[ReminderSubject.Schedule(id)] = null
@@ -71,7 +91,7 @@ internal class AgendaDraft(private val dao: ScheduleDao, private val courses: Co
         val t = if (s.role == null) edited[s.id] ?: task(s.id) else null
         return AgendaOccurrence(key, s.role?.label() ?: requireNotNull(t).title, t?.notes.orEmpty(), interval.startMillis, interval.endMillis,
             marks[key] ?: (t?.owner == Owner.DONE || dao.completed(key.storageKey())), occurrenceVersion, t?.id, t?.owner, role = s.role,
-            icon = t?.icon ?: TaskIcon.AUTO)
+            icon = t?.icon ?: TaskIcon.AUTO, repeatRule = key.originalDay?.let { (s.pattern as? SchedulePattern.Series)?.segmentFor(it)?.rule })
     }
     fun resolve(key: OccurrenceKey): AgendaOccurrence? = when (key) {
         is OccurrenceKey.Course -> courses.resolve(key.occurrence)?.let { it.agenda(marks[key] ?: dao.completed(key.storageKey())) }
@@ -80,7 +100,7 @@ internal class AgendaDraft(private val dao: ScheduleDao, private val courses: Co
             val v = if (s.id in roots) version else stored(s.id)?.header?.root?.version ?: version
             when (val p = s.pattern) {
                 is SchedulePattern.Once -> if (key.originalDay != null) null else scheduleRow(s, key, p.interval, v)
-                is SchedulePattern.Daily -> {
+                is SchedulePattern.Series -> {
                     val day = key.originalDay ?: return@let null
                     val e = exception(key)
                     if (e != null) e.actual()?.let { scheduleRow(s, key, it, maxOf(v, e.version)) }
@@ -92,32 +112,47 @@ internal class AgendaDraft(private val dao: ScheduleDao, private val courses: Co
     fun override(cmd: PlannerCommand.SetOccurrenceOverride) {
         val key = cmd.key; val id = key.scheduleId; val day = key.originalDay ?: invalid("Select a dated occurrence.", "请选择具体日期的发生项。")
         val s = current(id) ?: invalid("This series no longer exists.", "该系列已不存在。")
-        val p = s.pattern as? SchedulePattern.Daily ?: invalid("This event is not daily.", "该事件不是每日系列。")
+        val p = s.pattern as? SchedulePattern.Series ?: invalid("This event is not a series.", "该事件不是重复系列。")
         if (resolve(key) == null) invalid("This occurrence no longer exists.", "这次事件已不存在。")
-        when (cmd.scope) {
-            EditScope.THIS -> {
-                if (cmd.segment != null) invalid("A single occurrence needs an exact time, not a recurrence rule.", "单次改时不能使用重复规则。")
-                rememberKey(key)
-                val i = cmd.interval
-                val normal = p.segmentFor(day)?.intervalOn(day, zone)
-                exceptions[key] = if (i != null && i == normal) null else ExceptionRow(id, day, i?.startMillis, i?.endMillis, version)
+        val edit = cmd.edit
+        if (cmd.scope == EditScope.THIS) {
+            val i = when (edit) {
+                is OccurrenceEdit.MoveThis -> edit.interval
+                OccurrenceEdit.Cancel -> null
+                else -> invalid("Select one exact time for this occurrence.", "单次修改须选择具体时刻。")
             }
-            EditScope.FOLLOWING, EditScope.ALL -> {
-                if (cmd.interval != null) invalid("Use a daily rule to change multiple dates.", "多日修改须使用每日规则。")
-                val next = cmd.segment
-                if (cmd.scope == EditScope.ALL) {
-                    if (next == null) set(id, p, false) else set(id, SchedulePattern.Daily(listOf(next)), true)
-                } else {
-                    if (next != null && next.fromDay != day) invalid("The new segment must start on the chosen original date.", "新规则须从所选原始日期生效。")
-                    val past = p.segments.takeWhile { it.fromDay < day }.toMutableList()
-                    if (next != null) past.add(next) else {
-                        clearExceptions(id) { it >= day }
-                        if (past.isNotEmpty()) { val last = past.last(); past[past.lastIndex] = last.copy(endDay = minOf(last.endDay ?: day - 1, day - 1)) }
-                    }
-                    if (past.isEmpty()) set(id, p, false) else set(id, SchedulePattern.Daily(past), true)
-                }
-            }
+            rememberKey(key)
+            val normal = p.segmentFor(day)?.intervalOn(day,zone)
+            exceptions[key] = if (i != null && i == normal) null else ExceptionRow(id,day,i?.startMillis,i?.endMillis,version)
+            return
         }
+        val all = cmd.scope == EditScope.ALL
+        if (all && edit == OccurrenceEdit.Cancel) { set(id,p,false); return }
+        val next = ArrayList<SeriesSegment>()
+        if (!all) for (segment in p.segments) {
+            if (segment.fromDay >= day) break
+            next += if ((segment.endDay ?: Long.MAX_VALUE) >= day) segment.copy(endDay = day - 1) else segment
+        }
+        when (edit) {
+            OccurrenceEdit.Cancel -> clearExceptions(id) { it >= day }
+            is OccurrenceEdit.Retime -> for ((i,seg) in p.segments.withIndex()) {
+                if (!all && ((seg.endDay ?: Long.MAX_VALUE) < day || (p.segments.getOrNull(i+1)?.fromDay ?: Long.MAX_VALUE) <= day)) continue
+                next += seg.copy(fromDay = if (all) seg.fromDay else maxOf(day,seg.fromDay), minute = edit.minute, zone = edit.zone,
+                    minutes = edit.minutes, dateShiftDays = Math.addExact(seg.dateShiftDays,edit.deltaDays))
+            }
+            is OccurrenceEdit.ReplaceRule -> {
+                val start = if (all) edit.anchorDay else maxOf(day,edit.anchorDay)
+                val segment = SeriesSegment(start,edit.minute,edit.zone,edit.minutes,anchorDay = edit.anchorDay,rule = edit.rule)
+                var found = false
+                segment.starts(Long.MIN_VALUE,Long.MAX_VALUE,zone,null) { _,_ -> found = true; false }
+                if (!found) invalid("The new rule has no date in this range.", "新规则在此范围内没有发生项。")
+                next += segment
+            }
+            is OccurrenceEdit.MoveThis -> invalid("Choose a series time or rule to edit multiple occurrences.", "多次修改须选择系列时刻或重复规则。")
+        }
+        val enabled = next.isNotEmpty() || dao.exceptions(id).any { it.startMillis != null && it.originalDay < day } ||
+            exceptions.any { (k,v) -> k.scheduleId == id && v?.startMillis != null && k.originalDay!! < day }
+        set(id,SchedulePattern.Series(next),enabled)
     }
     fun complete(cmd: PlannerCommand.SetOccurrenceCompletion): AgendaOccurrence {
         val key = cmd.key
@@ -134,7 +169,7 @@ internal class AgendaDraft(private val dao: ScheduleDao, private val courses: Co
             is ReminderSubject.Schedule -> {
                 val s = current(subject.id) ?: invalid("Schedule this event before setting reminders.", "请先安排事件再设置提醒。")
                 when (val p = s.pattern) { is SchedulePattern.Once -> p.interval.startMillis
-                    is SchedulePattern.Daily -> p.segments.minOf { Instant.ofEpochSecond(Math.multiplyExact(it.fromDay, 86400L)).toEpochMilli() } }
+                    is SchedulePattern.Series -> p.segments.minOfOrNull { Instant.ofEpochSecond(Math.multiplyExact(it.fromDay, 86400L)).toEpochMilli() } }
             }
             is ReminderSubject.Occurrence -> resolve(subject.key)?.startMillis ?: invalid("Select an existing occurrence.", "请选择尚存在的发生项。")
         }
@@ -164,7 +199,7 @@ internal class AgendaDraft(private val dao: ScheduleDao, private val courses: Co
             if (s == null || !s.enabled) continue
             when (val p = s.pattern) {
                 is SchedulePattern.Once -> if (p.interval.intersects(from, until)) out.add(scheduleRow(s, OccurrenceKey.Schedule(id), p.interval, version))
-                is SchedulePattern.Daily -> {
+                is SchedulePattern.Series -> {
                     val storedExceptions = dao.exceptions(id).associateBy { it.originalDay }
                     for (i in p.segments.indices) p.segments[i].between(from, until, zone, p.segments.getOrNull(i+1)?.fromDay) { day, actual ->
                         val k = OccurrenceKey.Schedule(id, day)
@@ -212,7 +247,10 @@ internal class AgendaDraft(private val dao: ScheduleDao, private val courses: Co
                 if (once == null || !s.enabled) {
                     val existing = dao.exceptions(id).mapTo(hashSetOf()) { it.originalDay }
                     if (!initial) for ((key, ex) in exceptions) if (key.scheduleId == id) { if (ex == null) existing.remove(key.originalDay) else existing.add(ex.originalDay) }
-                    return SeriesSnapshot(name,s,existing.size)
+                    val cmd = placements[id].takeUnless { initial }
+                    val segment = (s.pattern as? SchedulePattern.Series)?.segments?.firstOrNull()
+                    val first = if (cmd == null) null else segment?.intervalOn(segment.fromDay,zone)
+                    return SeriesSnapshot(name,s,existing.size,first,cmd?.startMillis,cmd?.durationMillis)
                 }
                 val interval = once.interval; val end = if (interval.point) Math.addExact(interval.startMillis,1) else interval.endMillis
                 val neighbours = if (initial) storedBetween(interval.startMillis, end) else between(interval.startMillis,end)
@@ -250,7 +288,7 @@ internal class AgendaDraft(private val dao: ScheduleDao, private val courses: Co
                 return ReminderSnapshot(header,subject,p,effective,expired)
             }
             val after = policy?.let { snap(it, false) }
-            if (!fresh || policy != initialReminderPolicy || !after?.expiredRuleIds.isNullOrEmpty())
+            if (root in placements || !fresh || policy != initialReminderPolicy || !after?.expiredRuleIds.isNullOrEmpty())
                 changes.add(PlannerChange("reminder:" + subject.storageKey(), if (fresh) null else snap(original, true), after))
         }
         // Title changes invalidate notification actions even though their subject/trigger stay the same.
@@ -270,7 +308,7 @@ internal class AgendaWrites(val version: Long, private val roots: Map<String,Sch
             val once = s.pattern as? SchedulePattern.Once
             dao.write(ScheduleRow(id,id.takeIf { s.role == null },once?.interval?.startMillis,once?.interval?.endMillis,s.enabled,s.role,version))
             dao.clearSegments(id)
-            if (s.pattern is SchedulePattern.Daily) dao.writeSegments(s.pattern.segments.map { SegmentRow(id,it) })
+            if (s.pattern is SchedulePattern.Series) dao.writeSegments(s.pattern.segments.map { SegmentRow(id,it) })
         }
         for ((k,e) in exceptions) if (e == null) dao.deleteException(k.scheduleId,requireNotNull(k.originalDay)) else if (k.scheduleId !in roots || roots[k.scheduleId] != null) dao.write(e)
         for ((k,done) in marks) if (done) dao.complete(CompletionRow(k.storageKey())) else dao.reopen(k.storageKey())

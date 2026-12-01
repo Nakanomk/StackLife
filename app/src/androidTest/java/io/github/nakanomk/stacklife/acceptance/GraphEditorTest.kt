@@ -521,8 +521,8 @@ class GraphEditorTest {
         store.apply(*Array(51) { TaskAdd(TaskInput("分页同名")) })
         val dates = LocalDate.now()
         store.apply(TaskAdd(TaskInput("分页同名", ref = "framed")), FramePush("归档", listOf("@framed")),
-            TaskAdd(TaskInput("每日练习", ref = "daily")), SetSchedule("@daily", SchedulePattern.Daily(listOf(
-                DailySegment(dates.minusDays(1).toEpochDay(), 12 * 60, ZoneId.systemDefault().id, 0)))))
+            TaskAdd(TaskInput("每日练习", ref = "daily")), SetSchedule("@daily", SchedulePattern.Series(listOf(
+                SeriesSegment(dates.minusDays(1).toEpochDay(), 12 * 60, ZoneId.systemDefault().id, 0)))))
         val graphId = id("g")
         val framed = GraphLink.Task(store.state().frames.single().items.single().taskId)
         val daily = store.state().queue.single { it.title == "每日练习" }.id
@@ -648,7 +648,7 @@ class GraphEditorTest {
         val day = LocalDate.of(2032, 2, 29)
         val zone = ZoneId.systemDefault()
         val link = GraphLink.Occurrence(RoutineKind.WAKE.scheduleId, day.toEpochDay())
-        store.apply(SetSchedule(link.scheduleId, SchedulePattern.Daily(listOf(DailySegment(link.originalDate, 7 * 60, null, 0)))))
+        store.apply(SetSchedule(link.scheduleId, SchedulePattern.Series(listOf(SeriesSegment(link.originalDate, 7 * 60, null, 0)))))
         val proposal = store.proposal(GraphPatch(id("g"), listOf(GraphEdit.LinkExisting(link, ref = "wake"))))
         assertTrue(store.api.commit(proposal.proposalId) is CommitResult.Applied)
         val nodeId = proposal.refs.getValue("wake")

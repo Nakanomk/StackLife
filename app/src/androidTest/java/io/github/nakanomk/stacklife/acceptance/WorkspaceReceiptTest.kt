@@ -63,12 +63,12 @@ class WorkspaceReceiptTest {
 
     @Test fun restoreRemovedSeriesWithExceptionCompletionAndRulesWithoutMovingNewOverlappingAppointment() = runBlocking {
         val zone = ZoneId.of("UTC"); val local = LocalDate.of(2027, 1, 4); val day = local.toEpochDay()
-        val pattern = SchedulePattern.Daily(listOf(DailySegment(day, 540, zone.id, 30, day + 3)))
+        val pattern = SchedulePattern.Series(listOf(SeriesSegment(day, 540, zone.id, 30, day + 3)))
         store.apply(TaskAdd(TaskInput("series", ref="series")), SetSchedule("@series", pattern), TaskAdd(TaskInput("other")))
         val (a,b) = store.state().queue; val key = OccurrenceKey.Schedule(a.id, day + 1)
         val start = local.atTime(11,0).atZone(zone).toInstant().toEpochMilli(); val interval = ExactInterval(start, start + 300_000L)
         val customized = ReminderPolicy(false, listOf(ReminderRule("custom", ReminderWhen.BeforeStart(60_000))))
-        store.apply(SetOccurrenceOverride(key, EditScope.THIS, interval), SetOccurrenceCompletion(key, true), SetReminders(ReminderSubject.Occurrence(key), customized))
+        store.apply(SetOccurrenceOverride(key, EditScope.THIS, OccurrenceEdit.MoveThis(interval)), SetOccurrenceCompletion(key, true), SetReminders(ReminderSubject.Occurrence(key), customized))
         val removal = issue(TaskRemove(a.id)); assertNull((store.api.observe(PlannerQuery.Schedule(a.id)).first() as ScheduleView).summary)
         store.apply(SetSchedule(b.id, SchedulePattern.Once(interval)))
         val undone = undo(removal) as CommitResult.Applied; assertTrue(undone.overlappingSchedule)
@@ -79,6 +79,53 @@ class WorkspaceReceiptTest {
         assertEquals(customized, rules.policy)
         assertEquals(listOf(a.id,b.id),store.state().queue.map { it.id })
         assertEquals(pattern, (store.api.observe(PlannerQuery.Schedule(a.id)).first() as ScheduleView).summary!!.pattern)
+    }
+
+    @Test fun queueBatchFinishPreservesSingleReservationAndUndoRestartsSeries() = queueBatchTrip(finish = true)
+    @Test fun queueBatchDeletionReleasesReservationsAndUndoKeepsAppendedTask() = queueBatchTrip(finish = false)
+
+    private fun queueBatchTrip(finish: Boolean) = runBlocking {
+        val zone = ZoneId.of("UTC"); val date = LocalDate.of(2027, 2, 8); val day = date.toEpochDay()
+        val start = date.atTime(10, 0).atZone(zone).toInstant().toEpochMilli()
+        store.apply(TaskAdd(TaskInput("X")), TaskAdd(TaskInput("Y", ref = "y")), TaskAdd(TaskInput("Z")), TaskAdd(TaskInput("W", ref = "w")),
+            SetSchedule("@y", SchedulePattern.Once(ExactInterval(start, start + 900_000))),
+            SetSchedule("@w", SchedulePattern.Series(listOf(SeriesSegment(day, 700, zone.id, 20)))))
+        val before = store.state(); val (x, y, z, w) = before.queue.map { it.id }
+        val ids = listOf(w, y)
+        var rechecks = 0
+        val api = RoomPlannerApi(store.db, elapsed = { 100L }, afterCommit = { rechecks++ })
+        val receipt = issue(if (finish) QueueFinishSelection(ids, before.revision) else TaskRemoveSelection(ids, null, before.revision), api)
+        assertEquals(before.revision + 1, receipt.revision)
+        assertEquals(listOf(if (finish) WorkspaceEffect.FinishedQueueTasks(listOf(y, w)) else WorkspaceEffect.Removed(listOf(y, w), null)), receipt.effects)
+        assertEquals(listOf(x, z), store.state().queue.map { it.id })
+        suspend fun events() = (api.observe(PlannerQuery.Day(date, zone)).first() as DayPlan).occurrences.filter { it.taskId == y || it.taskId == w }
+        if (finish) {
+            val appointment = events().single(); assertTrue(appointment.completed); assertEquals(y, appointment.taskId)
+            assertEquals(Owner.DONE, (api.observe(PlannerQuery.Source(GraphLink.Task(w))).first() as SourceView).source!!.owner)
+        } else assertTrue(events().isEmpty())
+        val defaults = TaskScheduleDefaults(RepeatRule(RepeatUnit.MONTHLY), reminders = emptyList())
+        if (finish) store.apply(TaskEdit(y, notes = "Later", scheduleDefaults = defaults))
+        store.apply(TaskAdd(TaskInput("N")))
+        val n = store.state().queue.last()
+        val priorChecks = rechecks
+        assertTrue(api.applyWorkspaceReceipt(receipt.requestId, UNDO) is CommitResult.Applied)
+        assertEquals(priorChecks + 1, rechecks)
+        val restored = store.state()
+        assertEquals(before.queue.map { if (finish && it.id == y) it.copy(notes = "Later", scheduleDefaults = defaults) else it } + n, restored.queue)
+        assertEquals(setOf(OccurrenceKey.Schedule(y), OccurrenceKey.Schedule(w, day)), events().filterNot { it.completed }.map { it.key }.toSet())
+        assertTrue(api.applyWorkspaceReceipt(receipt.requestId, UNDO) is CommitResult.Rejected)
+        store.reopen(); assertEquals(restored, store.state())
+    }
+
+    @Test fun reopeningOneFinishedTaskRejectsEntireBatchUndo() = runBlocking {
+        store.apply(TaskAdd(TaskInput("A", ref = "a")), TaskAdd(TaskInput("B")),
+            exact("@a", java.time.OffsetDateTime.parse("2027-03-01T09:00Z"), 20))
+        val before = store.state(); val (a, b) = before.queue.map { it.id }
+        val receipt = issue(QueueFinishSelection(listOf(b, a), before.revision))
+        store.apply(SetOccurrenceCompletion(OccurrenceKey.Schedule(a), false))
+        val conflict = store.state(); assertEquals(listOf(a), conflict.queue.map { it.id })
+        assertTrue(undo(receipt) is CommitResult.Rejected); assertEquals(conflict, store.state())
+        assertEquals(Owner.DONE, (store.api.observe(PlannerQuery.Source(GraphLink.Task(b))).first() as SourceView).source!!.owner)
     }
 
     @Test fun batchHistoryUndoRollsBackEveryFrameOnStorageFailureAndExpiresWithoutReplay() = runBlocking {

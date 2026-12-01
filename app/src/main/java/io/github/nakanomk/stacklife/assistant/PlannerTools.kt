@@ -90,7 +90,7 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
         val ref = o.optString("ref")
         return when (o.string("kind")) {
             "task_add" -> PlannerCommand.TaskAdd(o.input())
-            "task_edit" -> PlannerCommand.TaskEdit(taskId(), o.optString("title"), o.optString("notes"), o.optInt("minutes"))
+            "task_edit" -> PlannerCommand.TaskEdit(taskId(), o.optString("title"), o.optString("notes"), o.optInt("minutes"), scheduleDefaults=o.defaults())
             "task_finish" -> PlannerCommand.TaskFinish(taskId())
             "task_remove" -> PlannerCommand.TaskRemove(taskId())
             "queue_order" -> PlannerCommand.QueueOrder(taskIds())
@@ -124,9 +124,19 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
             "set_occurrence_override" -> {
                 val key = seen.occurrence(o.string("occurrenceId")) as? OccurrenceKey.Schedule
                     ?: throw IllegalArgumentException(uiText("Course times are edited in the timetable.", "请在课表中编辑课程时刻。"))
-                val p = pattern(o.getValue("pattern").jsonObject)
-                PlannerCommand.SetOccurrenceOverride(key,EditScope.valueOf(o.string("scope")),
-                    (p as? SchedulePattern.Once)?.interval,(p as? SchedulePattern.Daily)?.segments?.single())
+                val raw = o.getValue("pattern").jsonObject; val scope = EditScope.valueOf(o.string("scope"))
+                require(key.originalDay != null)
+                val edit = if (raw.string("kind") == "retime") OccurrenceEdit.Retime(raw.int("minuteOfDay"),raw.optString("zone"),
+                    raw.int("durationMinutes"),raw.optInt("deltaDays") ?: 0) else when (val p = pattern(raw)) {
+                    null -> OccurrenceEdit.Cancel
+                    is SchedulePattern.Once -> OccurrenceEdit.MoveThis(p.interval)
+                    is SchedulePattern.Series -> p.segments.single().let { s ->
+                        if (raw.string("kind") == "daily" && scope == EditScope.FOLLOWING) require(s.fromDay == key.originalDay)
+                        require(s.endDay == null || s.rule.end == RepeatEnd.Never)
+                        OccurrenceEdit.ReplaceRule(s.anchorDay,s.endDay?.let { s.rule.copy(end = RepeatEnd.Until(it)) } ?: s.rule,s.minute,s.zone,s.minutes)
+                    }
+                }
+                PlannerCommand.SetOccurrenceOverride(key,scope,edit)
             }
             "set_occurrence_completion" -> PlannerCommand.SetOccurrenceCompletion(seen.occurrence(o.string("occurrenceId")),o.getValue("completed").jsonPrimitive.boolean)
             "set_reminders" -> PlannerCommand.SetReminders(subject(o.getValue("subject").jsonObject), ReminderPolicy(
@@ -196,8 +206,9 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
     }
     private fun pattern(o: JsonObject): SchedulePattern? = when (o.string("kind")) {
         "once" -> instant(o.string("start")).let { SchedulePattern.Once(ExactInterval(it,Math.addExact(it,o.int("durationMinutes") * 60_000L))) }
-        "daily" -> SchedulePattern.Daily(listOf(DailySegment(date(o.string("fromDate")).toEpochDay(),o.int("minuteOfDay"),
-            o.optString("zone"),o.int("durationMinutes"),o.optString("throughDate")?.let { date(it).toEpochDay() })))
+        "daily", "repeating" -> SchedulePattern.Series(listOf(SeriesSegment(date(o.string("fromDate")).toEpochDay(),o.int("minuteOfDay"),
+            o.optString("zone"),o.int("durationMinutes"),o.optString("throughDate")?.let { date(it).toEpochDay() },
+            rule=o["rule"]?.jsonObject?.toRepeatRule() ?: RepeatRule(RepeatUnit.DAILY))))
         else -> null
     }
     private fun edit(o: JsonObject): GraphEdit = when (o.string("kind")) {
@@ -208,7 +219,7 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
             val s = o.getValue("source").jsonObject
             val link = if (s.string("kind") == "task") GraphLink.Task(seen.linkTask(s.string("taskId"))) else {
                 val key = seen.occurrence(s.string("occurrenceId")) as? OccurrenceKey.Schedule
-                require(key?.originalDay != null) { uiText("Select a dated daily occurrence, not a class or one-off.", "请选择每日系列的具体发生项，不可选课程或一次性时段。") }
+                require(key?.originalDay != null) { uiText("Select a dated recurring event, not a class or one-off.", "请选择重复系列的具体发生项，不可选课程或一次性时段。") }
                 GraphLink.Occurrence(key.scheduleId, requireNotNull(key.originalDay))
             }
             GraphEdit.LinkExisting(link, o["x"]?.jsonPrimitive?.float ?: 0f, o["y"]?.jsonPrimitive?.float ?: 0f, o.optString("ref"))
@@ -232,7 +243,14 @@ private fun JsonObject.optString(key: String) = this[key]?.jsonPrimitive?.conten
 private fun JsonObject.int(key: String) = getValue(key).jsonPrimitive.int
 private fun JsonObject.optInt(key: String) = this[key]?.jsonPrimitive?.int
 private fun JsonObject.objects(key: String) = getValue(key).jsonArray.map { it.jsonObject }
-private fun JsonObject.input() = TaskInput(string("title"), optString("notes").orEmpty(), optInt("minutes") ?: 30, optString("ref"))
+private fun JsonObject.input() = TaskInput(string("title"), optString("notes").orEmpty(), optInt("minutes") ?: 30, optString("ref"), scheduleDefaults = defaults() ?: neutralDefaults)
+private fun JsonObject.toRepeatRule() = RepeatRule(RepeatUnit.valueOf(string("unit")),optInt("every") ?: 1,optInt("weekdayMask") ?: 0,
+    optInt("monthOrdinal"),this["end"]?.jsonObject?.let { end -> when (end.string("kind")) {
+        "count" -> RepeatEnd.Count(end.int("total")); "until" -> RepeatEnd.Until(date(end.string("date")).toEpochDay()); else -> RepeatEnd.Never
+    } } ?: RepeatEnd.Never)
+private fun JsonObject.defaults() = this["scheduleDefaults"]?.jsonObject?.let { d -> TaskScheduleDefaults(
+    d["repeat"]?.jsonObject?.toRepeatRule(),d["reminders"]?.jsonArray?.map { raw -> val r = raw.jsonObject
+        ReminderRule(r.string("ruleId"),ReminderWhen.BeforeStart(r.int("leadMinutes")*60_000L)) }) }
 
 internal class ToolIds(page: AssistantPage) {
     val tasks = mutableSetOf<String>()

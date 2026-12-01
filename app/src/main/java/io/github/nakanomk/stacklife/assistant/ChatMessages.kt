@@ -17,9 +17,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import io.github.nakanomk.stacklife.R
+import io.github.nakanomk.stacklife.appearance.hasLiquidActionMaterial
 import io.github.nakanomk.stacklife.markdown.LocalMarkdownReadCache
 import io.github.nakanomk.stacklife.markdown.MarkdownReadCache
 import io.github.nakanomk.stacklife.markdown.PlannerMarkdown
+import io.github.nakanomk.stacklife.workspace.ActionPill
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 
@@ -107,10 +109,16 @@ internal fun ChatMessages(lines: List<ChatLine>, store: AttachmentStore, modifie
                 }
             }
             // The badge must not resize the viewport and scroll the row currently being read.
-            if (unread) FilledTonalButton(modifier = Modifier.align(Alignment.BottomCenter), onClick = {
-                follow = true; unread = false
-                scope.launch { list.scrollToItem(0) }
-            }) { Text(stringResource(R.string.chat_new_messages)) }
+            if (unread) {
+                val label = stringResource(R.string.chat_new_messages)
+                val target = Modifier.align(Alignment.BottomCenter)
+                val jump: () -> Unit = {
+                    follow = true; unread = false
+                    scope.launch { list.scrollToItem(0) }
+                }
+                if (hasLiquidActionMaterial()) ActionPill(label, jump, target, prominent = true)
+                else FilledTonalButton(onClick = jump, modifier = target) { Text(label) }
+            }
         }
     }
 }

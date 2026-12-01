@@ -17,7 +17,7 @@ internal object PortableAppearance : JsonTransformingSerializer<Appearance>(Appe
         require(style == null || style.isString && style.content in setOf("STRAIGHT", "WAVE", "OFF"))
         fields["nowTrail"]?.jsonPrimitive?.let { require(!it.isString && it.booleanOrNull != null) }
         return JsonObject(fields - "nowLine" - "nowTrail" + mapOf(
-            "showNowLine" to JsonPrimitive(style?.content != "OFF"), "palettePage" to JsonNull))
+            "palettePage" to JsonNull) + if (style == null) emptyMap() else mapOf("showNowLine" to JsonPrimitive(style.content != "OFF")))
     }
     override fun transformDeserialize(element: JsonElement): JsonElement = currentFields(element.jsonObject)
 }

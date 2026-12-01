@@ -12,7 +12,7 @@ internal data class TermRow(val termId: String, val source: String, val monday: 
 
 @Entity(tableName = "course_meetings", primaryKeys = ["termId", "source", "week", "day", "firstPeriod", "lastPeriod", "title", "room"],
     foreignKeys = [ForeignKey(entity = TermRow::class, parentColumns = ["termId", "source"], childColumns = ["termId", "source"], onDelete = ForeignKey.CASCADE)],
-    indices = [Index("endMillis"), Index("startMillis")])
+    indices = [Index("endMillis"), Index(value = ["startMillis","endMillis"])])
 internal data class CourseRow(val termId: String, val source: String, @Embedded val meeting: CourseMeeting) {
     // Provenance changes only on replacement. It is not part of the deduplication/content key.
     @ColumnInfo(defaultValue = "0") var occurrenceVersion: Long = 0

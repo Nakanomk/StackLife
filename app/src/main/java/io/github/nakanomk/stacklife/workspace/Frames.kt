@@ -21,6 +21,7 @@ import io.github.nakanomk.stacklife.ReadState
 import io.github.nakanomk.stacklife.planner.*
 import io.github.nakanomk.stacklife.appearance.LocalAppearance
 import io.github.nakanomk.stacklife.appearance.PlannerAlertDialog
+import io.github.nakanomk.stacklife.i18n.uiText
 import io.github.nakanomk.stacklife.appearance.CardFrostGroup
 import io.github.nakanomk.stacklife.appearance.FrostedCard
 import io.github.nakanomk.stacklife.appearance.scrollBoundaryHaptics
@@ -148,6 +149,7 @@ internal fun FrameScreen(id: String, state: Workspace, actions: io.github.nakano
     var choosing by rememberSaveable(id) { mutableStateOf(false) }
     var selected by rememberSaveable(id) { mutableStateOf(arrayListOf<String>()) }
     var editingReason by rememberSaveable(id) { mutableStateOf(false) }
+    var retirement by rememberSaveable(id) { mutableStateOf<TaskRetirement?>(null) }
     val entries = frame?.items.orEmpty()
     val leaveSelection = { choosing = false; selected = arrayListOf() }
     val action = rememberSubmission(actions) { outcome ->
@@ -155,12 +157,14 @@ internal fun FrameScreen(id: String, state: Workspace, actions: io.github.nakano
         val own = actions.transfers.current?.takeIf { it.submission == ticket && it.owner == owner && it.fromFrame == id }
         val effect = (own?.receipt ?: ticket?.let(actions::receipt))?.effects?.singleOrNull() as? WorkspaceEffect.Restored
         restoreTicket = null
-        if (outcome != SaveOutcome.REJECTED) leaveSelection()
+        retirement = null
+        if (outcome == SaveOutcome.APPLIED) leaveSelection()
         if (front && outcome == SaveOutcome.APPLIED && effect?.frameId == id && (own != null || owner == null && effect.sourceDeleted)) {
             own?.closingFrame = true
             onBack()
         } else own?.let(actions.transfers::end)
     }
+    retirement?.let { ConfirmTaskRetirement(it, action) { retirement = null } }
     fun restore(cmd: PlannerCommand.FrameRestore) = action.submit {
         val origin = actions.transfers.frameOrigin?.takeIf { it.frameId == id && it.owner == owner }
         // After process death the saveable launch owner can still receive a *new* explicit
@@ -172,20 +176,25 @@ internal fun FrameScreen(id: String, state: Workspace, actions: io.github.nakano
         MissingDetail(stringResource(R.string.ui_frame_details), stringResource(R.string.ui_frame_missing), onBack)
         return@SettingsHelpHost
     }
-    val selectionIds = remember(entries, selected) {
-        val ids = selected.toHashSet()
-        entries.mapNotNull { if (it.restorable && it.taskId in ids) it.taskId else null }
-    }
+    val checked = remember(selected) { selected.toHashSet() }
+    val live = remember(choosing, entries) { if (!choosing) emptyList() else entries.mapNotNull { if (it.restorable) it.taskId else null } }
+    val allChecked = checked.isNotEmpty() && live.size == checked.size && live.all(checked::contains)
     BackHandler(enabled = choosing || action.busy) { if (!action.busy) leaveSelection() }
     EditorPage(stringResource(R.string.ui_frame_details), backAfterSettingHelp { if (choosing) leaveSelection() else onBack() }, AssistantPage.Frame(id), backEnabled = !action.busy,
-        footer = if (editingReason) ({ PushReasonEditor(id, actions) { editingReason = false } })
+        footerStyle = FooterStyle.PANEL, insetScrollViewport = choosing, footer = if (editingReason) ({ PushReasonEditor(id, actions) { editingReason = false } })
         else if (!choosing) null else ({
             Column(Modifier.padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(stringResource(R.string.ui_selected_count, selectionIds.size), style = MaterialTheme.typography.labelLarge)
+                Text(stringResource(R.string.ui_selected_count, selected.size), style = MaterialTheme.typography.labelLarge)
                 Hint(stringResource(R.string.frame_restore_order))
                 Actions {
-                    Primary(stringResource(R.string.ui_restore_selected), enabled = !action.busy && selectionIds.isNotEmpty()) {
-                        restore(PlannerCommand.FrameRestore(id, RestoreMode.SELECTED, selectionIds))
+                    SelectAllButton(allChecked, !action.busy && live.isNotEmpty()) {
+                        selected = if (allChecked) arrayListOf() else ArrayList(live)
+                    }
+                    Primary(stringResource(R.string.ui_restore_selected), enabled = !action.busy && selected.isNotEmpty()) {
+                        restore(PlannerCommand.FrameRestore(id, RestoreMode.SELECTED, selected, state.revision))
+                    }
+                    Secondary(uiText("Delete selected", "删除所选"), enabled = !action.busy && selected.isNotEmpty()) {
+                        retirement = TaskRetirement(selected, state.revision, id)
                     }
                     Secondary(stringResource(R.string.ui_cancel_selection), enabled = !action.busy, onClick = leaveSelection)
                 }
@@ -212,7 +221,7 @@ internal fun FrameScreen(id: String, state: Workspace, actions: io.github.nakano
                     if (frame.source == FrameSource.PUSH && frame.reason.isBlank() && !editingReason && !choosing)
                         TextButton(onClick = { editingReason = true }) { Text(stringResource(R.string.ui_add_reason)) }
                     if (frame.remaining == 0)
-                        TextButton(modifier = Modifier.testTag("delete-frame-history"), onClick = { deleting = true }) {
+                        TextButton(modifier = Modifier.testTag("delete-frame-history"), enabled = !action.busy && !choosing, onClick = { deleting = true }) {
                             Text(stringResource(R.string.agenda_delete_history), color = MaterialTheme.colorScheme.error)
                         }
                 }
@@ -222,7 +231,7 @@ internal fun FrameScreen(id: String, state: Workspace, actions: io.github.nakano
                     val preferences by actions.settings.collectAsStateWithLifecycle()
                     val keep = (preferences as? ReadState.Loaded)?.value?.keepRestoredFrames
                     val history = when {
-                        choosing && selectionIds.size < frame.remaining -> R.string.frame_help_partial
+                        choosing && selected.size < frame.remaining -> R.string.frame_help_partial
                         keep == true -> R.string.frame_help_kept
                         keep == false -> R.string.frame_help_removed
                         else -> null
@@ -231,7 +240,9 @@ internal fun FrameScreen(id: String, state: Workspace, actions: io.github.nakano
                     SettingHeading(stringResource(if (choosing) R.string.ui_select_to_restore else R.string.ui_restore_to_queue),
                         if (history == null) order else "$order\n${stringResource(history)}")
                     if (!choosing) Actions {
-                        Primary(stringResource(R.string.ui_restore_all), enabled = !action.busy) { restore(PlannerCommand.FrameRestore(id, RestoreMode.ALL)) }
+                        Primary(stringResource(R.string.ui_restore_all), enabled = !action.busy) {
+                            restore(PlannerCommand.FrameRestore(id, RestoreMode.ALL, expectedRevision = state.revision))
+                        }
                         Secondary(stringResource(R.string.ui_select_to_restore), enabled = !action.busy) { editingReason = false; choosing = true }
                     }
                 }
@@ -250,7 +261,7 @@ internal fun FrameScreen(id: String, state: Workspace, actions: io.github.nakano
                 val title = current?.title ?: item.title
                 val notes = current?.notes ?: item.notes
                 val minutes = current?.minutes ?: item.minutes
-                FrostedCard {
+                FrostedCard(provideContainerUnderlay = current != null && !choosing) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.weight(1f)) { CardMetadata {
@@ -258,19 +269,26 @@ internal fun FrameScreen(id: String, state: Workspace, actions: io.github.nakano
                                 Text(stringResource(when { item.referenceOnly -> R.string.graph_linked_event; current != null -> R.string.ui_restorable; else -> R.string.ui_taken }))
                             } }
                             if (!choosing) item.link?.let { link -> TextButton(modifier = Modifier.testTag("frame-source:${item.originalPosition}"), onClick = { onSource(link) }, enabled = !action.busy) { Text(stringResource(R.string.graph_open_source)) } }
-                            if (!choosing && current != null) ActionPill(stringResource(R.string.ui_edit_task), { onEdit(item.taskId) },
-                                Modifier.routeOrigin("edit:${item.taskId}", CircleShape).testTag("frame-edit:${item.taskId}"), enabled = !action.busy)
                         }
-                        if (choosing && item.restorable) {
-                            CheckRow(title, item.taskId in selected) { selected = ArrayList(selected.toggle(item.taskId)) }
+                        if (!choosing && item.restorable) Actions {
+                            ActionPill(stringResource(R.string.ui_edit_task), { onEdit(item.taskId) },
+                                Modifier.routeOrigin("edit:${item.taskId}", CircleShape).testTag("frame-edit:${item.taskId}"), enabled = !action.busy)
+                            ActionPill(uiText("Delete task", "删除任务"), {
+                                retirement = TaskRetirement(listOf(item.taskId), state.revision, id)
+                            }, Modifier.testTag("frame-delete:${item.taskId}"), enabled = !action.busy)
+                        }
+                        if (choosing && !item.referenceOnly && (item.restorable || item.taskId in checked)) {
+                            CheckRow(title, item.taskId in checked, enabled = !action.busy) { selected = ArrayList(selected.toggle(item.taskId)) }
                         } else TaskIconTitle(current?.icon ?: item.icon) { Text(title, style = MaterialTheme.typography.titleMedium) }
                         Hint(stringResource(R.string.ui_minutes_value, minutes))
+                        TaskDefaultsHint(current?.scheduleDefaults ?: item.scheduleDefaults, inactive=current != null && current.schedule == null)
                         if (current != null && !choosing) CurrentTaskNote(current, state.revision, enabled = !action.busy, frameId = id)
                         else if (notes.isNotBlank()) PlannerMarkdown(notes, Modifier.fillMaxWidth())
-                        if (current != null && (title != item.title || minutes != item.minutes || notes != item.notes || current.icon != item.icon)) {
+                        if (current != null && (title != item.title || minutes != item.minutes || notes != item.notes || current.icon != item.icon || current.scheduleDefaults != item.scheduleDefaults)) {
                             SectionTitle(stringResource(R.string.frame_saved_snapshot))
                             TaskIconTitle(item.icon) { Text(item.title, style = MaterialTheme.typography.bodyMedium) }
                             Hint(stringResource(R.string.ui_minutes_value, item.minutes))
+                            if (current.scheduleDefaults != item.scheduleDefaults) TaskDefaultsHint(item.scheduleDefaults,false)
                             if (item.notes.isNotBlank()) PlannerMarkdown(item.notes, Modifier.fillMaxWidth())
                         }
                         item.occurrenceDay?.let { Text(java.time.LocalDate.ofEpochDay(it).toString(), style = MaterialTheme.typography.labelLarge) }

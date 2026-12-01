@@ -52,7 +52,7 @@ internal class BackupTables(private val db:PlannerDatabase) {
         return ExportedTables(counts,BackupFiles(photos,attachments))
     }
 
-    fun read(parts:Set<BackupPart>,directory:File):IncomingTables {
+    fun read(parts:Set<BackupPart>,directory:File,version:Int = 2):IncomingTables {
         val selected=parts-BackupPart.CONNECTION; val rows=ArrayList<BackupRecord>()
         for(part in selected) {
             val file=File(directory,"${part.wire}.jsonl"); require(file.isFile && file.length()<=MAX_RECORD_BYTES) { "Missing or oversized ${part.wire} records" }
@@ -63,7 +63,7 @@ internal class BackupTables(private val db:PlannerDatabase) {
                     require(rows.size-begin<MAX_RECORDS) { "${part.wire}: more than $MAX_RECORDS records" }
                     try {
                         validateJsonShape(line)
-                        val row=decodePortableRow(line); require(row.part()==part); rows.add(row)
+                        val row=decodePortableRow(line,version); require(row.part()==part); rows.add(row)
                     } catch(e:Exception) { throw IllegalArgumentException("Invalid ${part.wire} record ${rows.size-begin+1}") }
                 }
             }
@@ -123,7 +123,7 @@ private fun emptyDayRoots():List<BackupRecord> = buildList {
     for(role in RoutineKind.entries) {
         val id=role.scheduleId
         add(BSchedule(id,null,null,false,role,null))
-        add(BSegment(id,DailySegment(java.time.LocalDate.of(1,1,1).toEpochDay(),if(role==RoutineKind.WAKE) 420 else 1380,null,0)))
+        add(BSegment(id,SeriesSegment(java.time.LocalDate.of(1,1,1).toEpochDay(),if(role==RoutineKind.WAKE) 420 else 1380,null,0)))
         val subject=ReminderSubject.Schedule(id)
         add(BPolicy(subject,false)); add(BRule(subject,initialReminder,0))
     }
@@ -131,11 +131,19 @@ private fun emptyDayRoots():List<BackupRecord> = buildList {
 
 /** StoredAppearance migrates old on-device chat rows. That permissive migration must not drop
  * unknown fields or normalize an invalid navigation list supplied by a v1 transfer. */
-private fun decodePortableRow(line:String):BackupRecord {
-    val row=backupFormat.decodeFromString<BackupRecord>(line)
+private fun decodePortableRow(line:String, version:Int):BackupRecord {
+    require(version in 1..2)
+    val wire = backupFormat.parseToJsonElement(line).jsonObject
+    if (version == 1 && wire["type"] == JsonPrimitive("segment")) require(wire.getValue("value").jsonObject.keys.all(legacySegmentFields::contains))
+    val fields = if (version == 1) upgradeV1Snapshot(wire).jsonObject else wire
+    val saved = wire["saved"] as? JsonObject
+    if (version == 1 && saved != null) require(saved["payloadVersion"]?.jsonPrimitive?.int.let { it == null || it == 1 })
+    val current = if (saved != null && wire["type"] == JsonPrimitive("frameItem"))
+        JsonObject(fields + ("saved" to savedSchedulePayload(saved))) else fields
+    val row=backupFormat.decodeFromJsonElement<BackupRecord>(current)
     val changes=(row as? BMessage)?.event?.changes ?: return row
     if(changes.none { it.before is AppearanceSnapshot || it.after is AppearanceSnapshot }) return row
-    val raw=backupFormat.parseToJsonElement(line).jsonObject.getValue("event").jsonObject.getValue("changes").jsonArray
+    val raw=current.getValue("event").jsonObject.getValue("changes").jsonArray
     for((i,change) in changes.withIndex()) {
         fun checkSide(side:String,snapshot:ChangeSnapshot?) {
             if(snapshot is AppearanceSnapshot) {

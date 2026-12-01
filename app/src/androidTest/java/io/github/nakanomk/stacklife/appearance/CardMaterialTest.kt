@@ -1,9 +1,11 @@
 package io.github.nakanomk.stacklife.appearance
 
+import android.os.Debug
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
@@ -16,11 +18,16 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.nakanomk.stacklife.R
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -33,6 +40,18 @@ import io.github.nakanomk.stacklife.assistant.ProviderOptions
 import io.github.nakanomk.stacklife.assistant.ServicePreset
 import io.github.nakanomk.stacklife.graphs.GraphCanvas
 import io.github.nakanomk.stacklife.planner.*
+import io.github.nakanomk.stacklife.transitions.ContainerAnchor
+import io.github.nakanomk.stacklife.transitions.ContainerOrigins
+import io.github.nakanomk.stacklife.transitions.LocalContainerUnderlay
+import io.github.nakanomk.stacklife.transitions.OriginSite
+import io.github.nakanomk.stacklife.transitions.containerSource
+import io.github.nakanomk.stacklife.workspace.ActionPill
+import io.github.nakanomk.stacklife.workspace.Actions
+import io.github.nakanomk.stacklife.workspace.FooterStyle
+import io.github.nakanomk.stacklife.workspace.PageChrome
+import top.yukonga.miuix.kmp.blur.BackdropEffectScope
+import top.yukonga.miuix.kmp.blur.blur
+import top.yukonga.miuix.kmp.blur.drawBackdrop
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -68,6 +87,55 @@ class CardMaterialTest {
         }
     }
 
+    @Test fun independentFooterRevealsPageBetweenLiveLensesAndPanelActionsReadTheirOwnShell() {
+        val paper = mutableStateOf(Color.Black)
+        val style = mutableStateOf(FooterStyle.ADAPTIVE_ACTIONS)
+        show {
+            Box(Modifier.fillMaxSize().testTag("stage")) {
+                PageChrome("Editor", {}, footerStyle = style.value, footer = {
+                    Actions {
+                        ActionPill("A", {}, Modifier.width(72.dp).testTag("secondary"))
+                        ActionPill("B", {}, Modifier.width(72.dp).testTag("primary"), prominent = true)
+                    }
+                }) { _, _ -> Spacer(Modifier.fillMaxSize().background(paper.value)) }
+            }
+        }
+        fun gap(): Float {
+            val stage = ui.onNodeWithTag("stage")
+            val bounds = stage.fetchSemanticsNode().boundsInRoot
+            val a = ui.onNodeWithTag("secondary").assertHasClickAction().assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
+            val b = ui.onNodeWithTag("primary").assertHasClickAction().assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
+            val left = if (a.left < b.left) a else b
+            val right = if (left == a) b else a
+            assertTrue("Actions must have a real gap", left.right < right.left)
+            val x = ((left.right + right.left) / 2 - bounds.left).toInt()
+            return stage.captureToImage().toPixelMap()[x, (left.center.y - bounds.top).toInt()].red
+        }
+        fun material(tag: String) = ui.onNodeWithTag(tag).captureToImage().toPixelMap().let {
+            it[it.width / 5, it.height / 2].red // Inside the contour but outside the glyph.
+        }
+        assertTrue("Action-only footer painted a panel between the buttons", gap() < .08f)
+        val secondaryOnBlack = material("secondary")
+        val primaryOnBlack = material("primary")
+        ui.runOnIdle { paper.value = Color.White }
+        assertTrue(material("secondary") - secondaryOnBlack > .20f)
+        assertTrue("Primary tint hid its donor", material("primary") - primaryOnBlack > .06f)
+
+        ui.runOnIdle { style.value = FooterStyle.PANEL; paper.value = Color.Black }
+        assertTrue("A mixed footer lost the panel behind its non-action content", gap() > .45f)
+        val insetOnBlack = material("primary")
+        ui.runOnIdle { paper.value = Color.White }
+        assertTrue("The inset button painted an opaque primaryContainer", material("primary") - insetOnBlack > .06f)
+
+        ui.runOnIdle { style.value = FooterStyle.ADAPTIVE_ACTIONS; paper.value = Color.Black; appearance.value = appearance.value.copy(frostedGlass = true) }
+        assertTrue("Classic frost should keep the shared dock", gap() > .45f)
+        ui.runOnIdle { appearance.value = appearance.value.copy(frostedGlass = false, highContrast = true) }
+        assertTrue("Accessible fallback lost its solid dock", gap() > .8f)
+        val opaque = material("primary")
+        ui.runOnIdle { paper.value = Color.White }
+        assertEquals(opaque, material("primary"), .01f)
+    }
+
     @Test fun toolbarLensReadsLiveContentWhenTheDateRowOwnsTheGradient() {
         val paper = mutableStateOf(Color.Red)
         show {
@@ -84,6 +152,149 @@ class CardMaterialTest {
         val second = centre()
         assertTrue("The lens retained wallpaper or an earlier content frame: $first → $second",
             first.red - first.blue > .25f && second.blue - second.red > .25f)
+    }
+
+    @Test fun fixedLensMatchesFreshFilterAcrossRtlShapeResizeAndUpstreamBlur() {
+        val width = mutableStateOf(120.dp)
+        val direction = mutableStateOf(LayoutDirection.Ltr)
+        val shape = mutableStateOf(RoundedCornerShape(2.dp, 30.dp, 8.dp, 18.dp))
+        val radius = mutableFloatStateOf(0f)
+        val cached = mutableStateOf(true)
+        show {
+            val donor = rememberPlannerBackdrop()!!
+            Canvas(Modifier.matchParentSize().plannerBackdrop(donor)) {
+                drawRect(Color.White)
+                val stripe = 5.dp.toPx()
+                var x = 0f
+                while (x < size.width) {
+                    drawRect(Color.Black, Offset(x, 0f), Size(stripe, size.height))
+                    x += stripe * 2
+                }
+            }
+            CompositionLocalProvider(LocalLayoutDirection provides direction.value) {
+                val cache = remember { FixedLensCache() }
+                val active = if (cached.value) cache else null
+                val contour = shape.value
+                val blurPx = radius.floatValue
+                Spacer(Modifier.align(Alignment.Center).size(width.value, 74.dp).testTag("filter")
+                    .drawBackdrop(donor, shape = { contour }, effects = {
+                        val reach = 16.dp.toPx()
+                        padding = reach
+                        if (blurPx > 0f) blur(blurPx)
+                        dockLens(reach, reach, false, 0f, cache = active)
+                    }))
+            }
+        }
+        fun compare() {
+            val filter = ui.onNodeWithTag("filter")
+            val held = filter.captureToImage().toPixelMap()
+            ui.runOnIdle { cached.value = false }
+            val fresh = filter.captureToImage().toPixelMap()
+            var mismatches = 0
+            for (y in 1 until held.height - 1) for (x in 1 until held.width - 1) {
+                if (kotlin.math.abs(held[x, y].red - fresh[x, y].red) > .03f) mismatches++
+            }
+            assertEquals("Cached optics differ from a fresh receiver", 0, mismatches)
+            ui.runOnIdle { cached.value = true }
+            filter.captureToImage() // Install the cache before changing just one input.
+        }
+        compare()
+        ui.runOnIdle { direction.value = LayoutDirection.Rtl }; compare()
+        ui.runOnIdle { width.value = 166.dp }; compare()
+        ui.runOnIdle { shape.value = RoundedCornerShape(28.dp, 1.dp, 19.dp, 6.dp) }; compare()
+        ui.runOnIdle { radius.floatValue = 6f }; compare()
+    }
+
+    // Only the isolated lens is timed: no upstream chain allocation, GPU frame, or device-wide
+    // performance claim. With an empty input the scope returns the actual standalone effect.
+    private data class LensSample(val elapsedNanos: Long, val newEffects: Int, val threadObjects: Int, val threadBytes: Int)
+
+    @Suppress("DEPRECATION") // ART's public per-thread counters. Some runtimes do not expose them.
+    @Test fun fixedLensHitAndUncachedConstructionMicroSample() {
+        var warm: LensSample? = null
+        var cold: LensSample? = null
+        fun BackdropEffectScope.sample(cache: FixedLensCache?): LensSample {
+            val reach = 12.dp.toPx()
+            var previous: RenderEffect? = null
+            repeat(8) {
+                renderEffect = null
+                dockLens(reach, reach, false, 0f, cache = cache)
+                previous = checkNotNull(renderEffect)
+            }
+            fun batch(): Int {
+                var changed = 0
+                repeat(256) {
+                    renderEffect = null
+                    dockLens(reach, reach, false, 0f, cache = cache)
+                    if (renderEffect !== previous) changed++
+                    previous = renderEffect
+                }
+                return changed
+            }
+            val start = System.nanoTime()
+            val changed = batch()
+            val elapsed = System.nanoTime() - start
+            Debug.startAllocCounting()
+            try {
+                val objects = Debug.getThreadAllocCount()
+                val bytes = Debug.getThreadAllocSize()
+                batch()
+                val count = Debug.getThreadAllocCount() - objects
+                val allocated = Debug.getThreadAllocSize() - bytes
+                return LensSample(elapsed, changed, count, allocated)
+            } finally { Debug.stopAllocCounting() }
+        }
+        show {
+            val donor = LocalCapsuleBackdrop.current!!
+            Spacer(Modifier.size(72.dp, 40.dp).testTag("sample").drawBackdrop(donor,
+                shape = { RoundedCornerShape(14.dp) }, effects = {
+                    if (warm == null && size.minDimension > 0f) {
+                        val input = renderEffect
+                        val inset = padding
+                        try {
+                            cold = sample(null)
+                            warm = sample(FixedLensCache())
+                        } finally { renderEffect = input; padding = inset }
+                    }
+                }))
+        }
+        ui.onNodeWithTag("sample").captureToImage()
+        ui.runOnIdle {
+            assertEquals(0, checkNotNull(warm).newEffects)
+            assertEquals(256, checkNotNull(cold).newEffects)
+            android.util.Log.i("StackLifeLens", "256 isolated calls; cached=$warm, uncached=$cold; " +
+                "ART counters ${if (checkNotNull(cold).threadObjects > 0) "available" else "unavailable"}")
+        }
+    }
+
+    @Test fun popupRowsUseWindowLocalMaterialAndCannotBecomeActivityLandings() {
+        val origins = ContainerOrigins()
+        val site = OriginSite(null, "popup-row", 1L)
+        val outer = UniformPagePaper(Color.Magenta)
+        var observed: top.yukonga.miuix.kmp.blur.Backdrop? = null
+        show {
+            PlannerPopupHost {
+                Box(Modifier.size(180.dp).onGloballyPositioned { origins.host = it }) {
+                    CompositionLocalProvider(LocalContainerUnderlay provides outer) {
+                        PlannerDropdownMenu(expanded = true, onDismissRequest = {}) {
+                            val density = LocalDensity.current
+                            val anchor = remember(density) { ContainerAnchor(site, RectangleShape, density) }
+                            val actual = LocalContainerUnderlay.current
+                            SideEffect { observed = actual }
+                            Box(Modifier.size(70.dp, 48.dp).containerSource(origins, anchor).testTag("popup-row"))
+                        }
+                    }
+                }
+            }
+        }
+        ui.onNodeWithTag("popup-row").assertIsDisplayed()
+        ui.runOnIdle {
+            assertNotNull(origins.host)
+            assertNotNull(origins.source(site)?.coordinates)
+            assertNotNull(observed); assertNotSame(outer, observed)
+            origins.capture("popup-row", null, site)
+            assertNull(origins.links["popup-row"])
+        }
     }
 
     @Test fun dateHeaderBlursTheLabelBandButLeavesTheFirstPeriodUntouched() {

@@ -13,6 +13,7 @@ import io.github.nakanomk.stacklife.i18n.AppLocales
 import io.github.nakanomk.stacklife.storage.PlannerDatabase
 import io.github.nakanomk.stacklife.updates.AppUpdates
 import io.github.nakanomk.stacklife.updates.UpdateChannel
+import io.github.nakanomk.stacklife.widget.WidgetKind
 import java.io.Closeable
 import java.io.File
 import java.nio.file.Files
@@ -139,7 +140,7 @@ class BackupDeviceTest {
             source.updates.selectChannel(UpdateChannel.BETA); source.updates.setInstalling(true)
             val all = source.device.snapshot(parts + BackupPart.PREFERENCES)
             val prefs = archiveJson.decodeFromString<DevicePreferences>(requireNotNull(all.preferences).decodeToString())
-                .copy(widgets = listOf(WidgetTemplate(true, 4, null, null)), language = AppLocales.choice(target.app))
+                .copy(widgets = listOf(WidgetTemplate(io.github.nakanomk.stacklife.widget.WidgetKind.WEEK, 4, null, null)), language = AppLocales.choice(target.app))
             val incoming = target.device.read(archiveJson.encodeToString(prefs).encodeToByteArray(), all.connection); all.connection?.fill(0)
             val preview = target.device.preview(incoming)
             val rolledBack = runCatching { target.device.withActivation(incoming, preview.stamp) { activation ->
@@ -155,7 +156,7 @@ class BackupDeviceTest {
             assertFalse(target.assistant.enabled); assertEquals(UpdateChannel.BETA, target.updates.channel); assertTrue(target.updates.autoInstall)
             assertEquals("restored", target.connections.profile()?.model); assertEquals(1, target.generations.size); assertFalse(old in target.generations)
             assertNull(target.db.backupDeviceDao().active()?.pendingPreferences); assertFalse(target.connections.recoveryMarker.exists())
-            assertTrue(BackupWidgetTemplates.snapshot(target.app).contains(WidgetTemplate(true, 4, null, null)))
+            assertTrue(BackupWidgetTemplates.snapshot(target.app).contains(WidgetTemplate(io.github.nakanomk.stacklife.widget.WidgetKind.WEEK, 4, null, null)))
             assertNull(target.updates.installation); assertNull(target.updates.status.value.last)
         } }
     }
@@ -184,6 +185,22 @@ class BackupDeviceTest {
         } }
     }
 
+    @Test fun unclaimedV1WidgetPreferencesReexportAsKindsAcrossReopen() = runBlocking {
+        Device().use { target ->
+            val old = """[{"weekly":true,"monday":4,"pageDate":4,"pageStart":3},{"weekly":false,"monday":null,"pageDate":5,"pageStart":1}]"""
+            check(target.app.getSharedPreferences("backup-widget-templates", Context.MODE_PRIVATE)
+                .edit().putString("available", old).commit())
+            val pending = listOf(WidgetTemplate(WidgetKind.WEEK, 4, 4, 3), WidgetTemplate(WidgetKind.TODAY, null, 5, 1))
+            repeat(2) {
+                val exported = requireNotNull(target.device.snapshot(setOf(BackupPart.PREFERENCES)).preferences)
+                val prefs = archiveJson.decodeFromString<DevicePreferences>(exported.decodeToString())
+                // The host may have unrelated installed widgets. The pending templates follow those.
+                assertEquals(pending, prefs.widgets.takeLast(pending.size))
+                target.reopen()
+            }
+        }
+    }
+
     @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
     @Test fun widgetTemplateIsClaimedOnlyByANewHostIdAndNeverOverwritesAnExistingWeek() = runBlocking {
         Device().use { target ->
@@ -202,18 +219,18 @@ class BackupDeviceTest {
                 val existing = bind()
                 manager.updateAppWidgetOptions(existing, android.os.Bundle().apply { putLong(picked, 11L) })
                 val prefs = DevicePreferences(true, AppLocales.choice(target.app), target.updates.logicalPreferences(),
-                    listOf(WidgetTemplate(true, 4, null, null)))
+                    listOf(WidgetTemplate(io.github.nakanomk.stacklife.widget.WidgetKind.WEEK, 4, null, null)))
                 target.apply(target.device.read(archiveJson.encodeToString(prefs).encodeToByteArray(), null))
-                BackupWidgetTemplates.applyToNew(target.app, manager, intArrayOf(existing), true)
+                BackupWidgetTemplates.applyToNew(target.app, manager, intArrayOf(existing), io.github.nakanomk.stacklife.widget.WidgetKind.WEEK)
                 assertEquals(11L, manager.getAppWidgetOptions(existing).getLong(picked))
                 val fresh = bind()
-                BackupWidgetTemplates.applyToNew(target.app, manager, intArrayOf(fresh), true)
+                BackupWidgetTemplates.applyToNew(target.app, manager, intArrayOf(fresh), io.github.nakanomk.stacklife.widget.WidgetKind.WEEK)
                 assertEquals(4L, manager.getAppWidgetOptions(fresh).getLong(picked))
                 manager.updateAppWidgetOptions(fresh, android.os.Bundle().apply { putLong(picked, 18L) })
-                BackupWidgetTemplates.applyToNew(target.app, manager, intArrayOf(fresh), true)
+                BackupWidgetTemplates.applyToNew(target.app, manager, intArrayOf(fresh), io.github.nakanomk.stacklife.widget.WidgetKind.WEEK)
                 assertEquals(18L, manager.getAppWidgetOptions(fresh).getLong(picked))
                 val second = bind()
-                BackupWidgetTemplates.applyToNew(target.app, manager, intArrayOf(second), true)
+                BackupWidgetTemplates.applyToNew(target.app, manager, intArrayOf(second), io.github.nakanomk.stacklife.widget.WidgetKind.WEEK)
                 assertFalse(manager.getAppWidgetOptions(second).containsKey(picked))
             } finally { host.deleteHost() }
         }

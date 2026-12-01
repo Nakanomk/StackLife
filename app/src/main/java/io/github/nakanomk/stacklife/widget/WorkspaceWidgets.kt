@@ -35,15 +35,25 @@ import kotlinx.coroutines.withTimeout
 
 class TodayWidgetProvider : ScheduleWidgetProvider()
 class WeekWidgetProvider : ScheduleWidgetProvider()
+class TimelineWidgetProvider : ScheduleWidgetProvider()
 
 abstract class ScheduleWidgetProvider : AppWidgetProvider() {
     private fun update(context: Context) = WorkspaceWidgets.schedule(context.applicationContext, goAsync())
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        io.github.nakanomk.stacklife.archive.BackupWidgetTemplates.applyToNew(context, manager, ids, this is WeekWidgetProvider)
+        val kind = WidgetKind.entries.single { it.provider == javaClass }
+        io.github.nakanomk.stacklife.archive.BackupWidgetTemplates.applyToNew(context, manager, ids, kind)
         update(context)
     }
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) = update(context)
-    override fun onDeleted(context: Context, ids: IntArray) = update(context)
+    override fun onDeleted(context: Context, ids: IntArray) {
+        WidgetPositions.clear(context, ids)
+        update(context)
+    }
+    override fun onRestored(context: Context, oldIds: IntArray, newIds: IntArray) {
+        WidgetPositions.clear(context, oldIds)
+        WidgetPositions.clear(context, newIds)
+        // AppWidgetProvider dispatches onUpdate(newIds) immediately after this callback.
+    }
     override fun onDisabled(context: Context) = update(context)
 }
 
@@ -52,8 +62,12 @@ class WidgetRefreshReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             CONTROL -> return applyControl(context, intent)
-            REFRESH, Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_TIME_CHANGED, Intent.ACTION_DATE_CHANGED,
-            Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_LOCALE_CHANGED -> Unit
+            Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED -> WidgetPositions.invalidate(context)
+            Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                WidgetPositions.invalidate(context)
+                WidgetPreviews.ensure(context)
+            }
+            REFRESH, Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_DATE_CHANGED, Intent.ACTION_LOCALE_CHANGED -> Unit
             else -> return
         }
         WorkspaceWidgets.schedule(context.applicationContext, goAsync())
@@ -62,18 +76,29 @@ class WidgetRefreshReceiver : BroadcastReceiver() {
     private fun applyControl(context: Context, intent: Intent) {
         val uri = intent.data ?: return
         val fields = uri.pathSegments
-        if (uri.scheme != "stacklife-widget" || uri.host != "control" || fields.size != 4) return
+        if (uri.scheme != "stacklife-widget" || uri.host != "control" || fields.size < 2) return
         val id = fields[0].toIntOrNull() ?: return
-        val value = fields[2].toLongOrNull() ?: return
-        val date = fields[3].toLongOrNull() ?: return
         val manager = AppWidgetManager.getInstance(context)
         val provider = manager.getAppWidgetInfo(id)?.provider ?: return
-        val weekly = provider == ComponentName(context, WeekWidgetProvider::class.java)
-        if (!weekly && provider != ComponentName(context, TodayWidgetProvider::class.java)) return
+        val kind = WidgetKind.entries.singleOrNull { provider == ComponentName(context, it.provider) } ?: return
+        if (kind == WidgetKind.TIMELINE) {
+            if (fields[1] != "timeline" || fields.size != 3) return
+            WidgetPositions.navigate(context, id, uri)
+            WorkspaceWidgets.schedule(context.applicationContext, goAsync())
+            return
+        }
+        if (fields.size != 4) return
+        val value = fields[2].toLongOrNull() ?: return
+        val date = fields[3].toLongOrNull() ?: return
+        if ((kind == WidgetKind.TODAY && date != LocalDate.now().toEpochDay()) ||
+            !WidgetPositions.dateMatches(context, id, date, System.currentTimeMillis())) {
+            WorkspaceWidgets.schedule(context.applicationContext, goAsync())
+            return
+        }
         val patch = Bundle()
         when (fields[1]) {
             "week" -> {
-                if (!weekly) return
+                if (kind != WidgetKind.WEEK) return
                 patch.putLong(PICKED_WEEK, value)
                 patch.putInt(PAGE_START, -1)
             }
@@ -103,7 +128,9 @@ internal object WorkspaceWidgets {
             val manager = AppWidgetManager.getInstance(app)
             val days = manager.getAppWidgetIds(ComponentName(app, TodayWidgetProvider::class.java))
             val weeks = manager.getAppWidgetIds(ComponentName(app, WeekWidgetProvider::class.java))
-            if (days.isEmpty() && weeks.isEmpty()) {
+            val timelines = manager.getAppWidgetIds(ComponentName(app, TimelineWidgetProvider::class.java))
+            val all = days + weeks + timelines
+            if (all.isEmpty()) {
                 boundary(app, null)
                 return@launch
             }
@@ -119,40 +146,49 @@ internal object WorkspaceWidgets {
                         val day = if (days.isNotEmpty()) planner.widgetDay(now, zone) else null
                         val terms = if (weeks.isNotEmpty()) planner.observe(PlannerQuery.Terms).first() as Terms else null
                         val weekSnapshots = mutableMapOf<LocalDate?, WidgetSnapshot>()
-                        for (id in days + weeks) {
+                        for (id in all) {
                             ensureActive()
                             val options = manager.getAppWidgetOptions(id)
-                            val snapshot = if (id in days) requireNotNull(day) else {
-                                val picked = options.getLong(PICKED_WEEK, FOLLOW).takeUnless { it == FOLLOW }?.let(LocalDate::ofEpochDay)
-                                weekSnapshots.getOrPut(picked) { planner.widgetWeek(requireNotNull(terms), picked, now, zone) }
+                            val snapshot = when (id) {
+                                in days -> requireNotNull(day)
+                                in weeks -> {
+                                    val picked = options.getLong(PICKED_WEEK, FOLLOW).takeUnless { it == FOLLOW }?.let(LocalDate::ofEpochDay)
+                                    weekSnapshots.getOrPut(picked) { planner.widgetWeek(requireNotNull(terms), picked, now, zone) }
+                                }
+                                else -> planner.widgetTimeline(now, zone, WidgetPositions.get(context, id),
+                                    timelineCapacity(options, context.resources.configuration.fontScale))
                             }
                             val views = widgetViews(context, id, options, snapshot, now.toEpochMilli())
                             // Cancellation of a superseded generation prevents this handoff, including after blocking I/O.
                             withContext(Dispatchers.Main.immediate) {
                                 manager.updateAppWidget(id, views)
+                                val position = snapshot.timeline?.position
+                                if (position != null) WidgetPositions.put(context, id, position)
+                                else WidgetPositions.setDate(context, id, snapshot.date.toEpochDay(),
+                                    now.atZone(snapshot.zone).toLocalDate().plusDays(1).atStartOfDay(snapshot.zone).toInstant().toEpochMilli())
                                 expiry = minOf(expiry, snapshot.nextRefresh)
                             }
                         }
                     }
                 }
             } catch (_: TimeoutCancellationException) {
-                showError(context, manager, days, weeks)
+                showError(context, manager, all)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 Log.w("WorkspaceWidgets", "Widget update failed: ${error.javaClass.simpleName}")
-                showError(context, manager, days, weeks)
+                showError(context, manager, all)
             }
             boundary(app, expiry)
         }.also { job -> job.invokeOnCompletion { pending.finish() } }
     }
 
-    private fun showError(context: Context, manager: AppWidgetManager, days: IntArray, weeks: IntArray) {
+    private fun showError(context: Context, manager: AppWidgetManager, ids: IntArray) {
         val views = RemoteViews(context.packageName, R.layout.widget_error)
         views.setTextViewText(R.id.widget_message, context.getString(R.string.widget_retry))
         views.setOnClickPendingIntent(R.id.widget_root, PendingIntent.getBroadcast(context, 0,
             Intent(context, WidgetRefreshReceiver::class.java).setAction(REFRESH), PendingIntent.FLAG_IMMUTABLE))
-        manager.updateAppWidget(days + weeks, views)
+        manager.updateAppWidget(ids, views)
     }
 
     /** No periodic work or permission prompt. With exact alarms unavailable the host can update late in idle. */

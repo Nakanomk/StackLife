@@ -4,18 +4,7 @@ import androidx.room.withTransaction
 import io.github.nakanomk.stacklife.planner.*
 import io.github.nakanomk.stacklife.reminders.*
 import kotlinx.serialization.json.Json
-import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
-import java.time.ZoneOffset
-import org.dmfs.rfc5545.DateTime
-import org.dmfs.rfc5545.recur.RecurrenceRule
-import org.dmfs.rfc5545.recurrenceset.OfRule
-import org.dmfs.rfc5545.recurrenceset.Within
-
-private val daily = RecurrenceRule("FREQ=DAILY", RecurrenceRule.RfcMode.RFC5545_STRICT)
-private val lastCivilDay = LocalDate.of(9999, 12, 31).toEpochDay()
-private fun Long.allDay(): DateTime = LocalDate.ofEpochDay(this).let { DateTime(it.year, it.monthValue - 1, it.dayOfMonth) }
 
 /** The cursor and the returned ties are actual TRIGGERS, not event starts. No horizon for a daily rule.
  * Explicit occurrence overrides are visited as independent subjects, including moved-in exceptions. */
@@ -72,21 +61,13 @@ private fun PlannerDatabase.nextPerRule(fromInclusive: Long, zone: ZoneId, group
                 }
                 when (val p = series.pattern) {
                     is SchedulePattern.Once -> consider(OccurrenceKey.Schedule(subject.id), p.interval)
-                    is SchedulePattern.Daily -> {
-                        val near = Instant.ofEpochMilli(lower).atOffset(ZoneOffset.MIN).toLocalDate().toEpochDay()
-                        for ((index, seg) in p.segments.withIndex()) {
-                            val first = maxOf(near, seg.fromDay)
-                            val last = minOf(seg.endDay ?: lastCivilDay, p.segments.getOrNull(index + 1)?.fromDay?.minus(1) ?: lastCivilDay,
-                                Instant.ofEpochMilli(upper()).atOffset(ZoneOffset.MAX).toLocalDate().toEpochDay())
-                            if (first > last) continue
-                            val start = first.allDay()
-                            for (d in Within(start, (last + 1).allDay(), OfRule(daily, start))) {
-                                val date = LocalDate.of(d.year, d.month + 1, d.dayOfMonth)
-                                if (date.atStartOfDay().toInstant(ZoneOffset.MAX).toEpochMilli() > upper()) break
-                                val day = date.toEpochDay()
-                                val interval = seg.intervalOn(day, zone) ?: continue
-                                if (interval.startMillis !in lower..upper() || schedules.exception(subject.id, day) != null) continue
-                                consider(OccurrenceKey.Schedule(subject.id, day), interval)
+                    is SchedulePattern.Series -> {
+                        for ((index,seg) in p.segments.withIndex()) {
+                            seg.starts(lower,upper(),zone,p.segments.getOrNull(index+1)?.fromDay) { day,i ->
+                                if (i.startMillis > upper()) false else {
+                                    if (schedules.exception(subject.id,day) == null) consider(OccurrenceKey.Schedule(subject.id,day),i)
+                                    true
+                                }
                             }
                         }
                         // A move into a completely different year is not near the original date cursor.

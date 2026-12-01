@@ -19,7 +19,8 @@ internal fun GraphLink.storageKey(): String = Json.encodeToString(this)
 
 data class LinkedSource(val link: GraphLink, val title: String, val notes: String, val minutes: Int,
     val owner: Owner?, val taskId: String?, val schedule: ScheduleSummary?, val occurrence: AgendaOccurrence?,
-    val frameId: String? = null, val queuePosition: Int? = null, val icon: TaskIcon = TaskIcon.AUTO) {
+    val frameId: String? = null, val queuePosition: Int? = null, val icon: TaskIcon = TaskIcon.AUTO,
+    val scheduleDefaults: TaskScheduleDefaults = TaskScheduleDefaults()) {
     val state: LinkState get() = LinkState(owner, occurrence?.completed ?: (owner == Owner.DONE),
         schedule?.enabled == true, system = schedule?.role != null)
 }

@@ -35,12 +35,26 @@ internal fun ScheduleReview(model: WorkspaceViewModel, commands: List<PlannerCom
     if (!ready) Text(error ?: stringResource(R.string.today_checking_slot),
         Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium)
     for (change in changes) when (val after = change.after) {
-        is ReminderSnapshot -> for (rule in after.effective) if (rule.id in after.expiredRuleIds) {
-            Text(ReminderRuleLabel(rule.time), style = MaterialTheme.typography.labelMedium)
-            Text(stringResource(R.string.reminder_expired), style = MaterialTheme.typography.bodySmall)
+        is ReminderSnapshot -> {
+            if (after.effective.isEmpty()) Text(stringResource(R.string.reminder_no_rules))
+            for (rule in after.effective) {
+                Text(ReminderRuleLabel(rule.time), style = MaterialTheme.typography.labelMedium)
+                if (rule.id in after.expiredRuleIds) Text(stringResource(R.string.reminder_expired), style = MaterialTheme.typography.bodySmall)
+            }
         }
-        is SeriesSnapshot -> if (after.explicitExceptions > 0) Text(stringResource(R.string.slot_kept_exceptions, after.explicitExceptions))
-        is ScheduleSnapshot -> if (after.overlaps.isNotEmpty()) Text(stringResource(R.string.slot_overlap_notice, after.overlaps.size))
+        is SeriesSnapshot -> {
+            Text(io.github.nakanomk.stacklife.workspace.scheduleText(after.schedule))
+            after.first?.let { i ->
+                Text(io.github.nakanomk.stacklife.i18n.uiText("First occurrence: ","首次发生：") + io.github.nakanomk.stacklife.workspace.scheduledRange(i.startMillis,i.endMillis))
+                if (after.requestedStartMillis != i.startMillis || after.requestedDurationMillis?.let { it != i.endMillis-i.startMillis } == true)
+                    Text(io.github.nakanomk.stacklife.i18n.uiText("Confirm the civil minute and earlier offset shown above.","请确认以上民用分钟及重复时刻的较早偏移。"))
+            }
+            if (after.explicitExceptions > 0) Text(stringResource(R.string.slot_kept_exceptions, after.explicitExceptions))
+        }
+        is ScheduleSnapshot -> {
+            Text(io.github.nakanomk.stacklife.workspace.scheduledRange(after.startMillis,after.endMillis))
+            if (after.overlaps.isNotEmpty()) Text(stringResource(R.string.slot_overlap_notice, after.overlaps.size))
+        }
         else -> Unit
     }
     ready

@@ -8,13 +8,13 @@ import io.github.nakanomk.stacklife.archive.*
 import io.github.nakanomk.stacklife.assistant.*
 import io.github.nakanomk.stacklife.courses.*
 import io.github.nakanomk.stacklife.planner.*
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.UUID
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Rule
@@ -37,7 +37,13 @@ class BackupRestoreTransactionTest {
     private val course=OccurrenceKey.Course(CourseOccurrenceId.of(term.id,MANUAL_SOURCE,meeting))
     private val repeatKey=OccurrenceKey.Schedule("A",day)
     private val wallpaper=Appearance(background=WallpaperSpec(imageId=photo),pageBackgrounds=mapOf(Destination.GRAPHS to WallpaperSpec(imageId=photo,scale=2f)))
-    private val snapshot=SavedSchedule(schedule=ScheduleSummary("B",SchedulePattern.Once(ExactInterval(moved,moved+1000))))
+    private val fortnight = RepeatRule(RepeatUnit.WEEKLY, every=2, weekdayMask=0b1001, end=RepeatEnd.Count(8))
+    private val series = SeriesSegment(day,540,"UTC",30,day+60,anchorDay=day-14,rule=fortnight,dateShiftDays=1)
+    private val pending = TaskScheduleDefaults(fortnight,listOf(ReminderRule("five",ReminderWhen.BeforeStart(300_000))))
+    private val liveDefaults = TaskScheduleDefaults(RepeatRule(RepeatUnit.YEARLY),emptyList())
+    private val savedDefaults = TaskScheduleDefaults(RepeatRule(RepeatUnit.MONTHLY,monthOrdinal=2,weekdayMask=1))
+    private val snapshot = SavedSchedule(schedule=ScheduleSummary("B",SchedulePattern.Series(listOf(
+        SeriesSegment(day,420,"UTC",0,rule=RepeatRule(RepeatUnit.DAILY,end=RepeatEnd.Until(day+6)))))))
     private val countdown=Countdown("D","Exam",day+10,CountdownMode.COUNT_DOWN,true,0,photo)
     private val event=ChatEvent(ProposalStatus.PROPOSED,listOf(PlannerChange("look",AppearanceSnapshot(wallpaper),AppearanceSnapshot(Appearance())),
         PlannerChange("D",null,CountdownSnapshot(countdown))))
@@ -47,13 +53,15 @@ class BackupRestoreTransactionTest {
         val db=source.db; val p=db.plannerDao(); val s=db.scheduleDao()
         p.saveSettings(SettingsRow(revision=41,restorePolicy=RestorePolicy.APPEND,appearance=encodeAppearance(wallpaper),keepRestoredFrames=true))
         p.insertFrames(listOf(FrameRow("z-first","older",1000,FrameSource.PUSH),FrameRow("a-last","newer",1000,FrameSource.PUSH)))
-        p.insertTasks(listOf(TaskRow("A","Queued","actual",30,Owner.QUEUE,null,0),TaskRow("B","Edited B","live",40,Owner.FRAME,"z-first",null,icon=TaskIcon.PERSON),
+        p.insertTasks(listOf(TaskRow("A","Queued","actual",30,Owner.QUEUE,null,0,scheduleDefaultsJson=pending.stored()),
+            TaskRow("B","Edited B","live",40,Owner.FRAME,"z-first",null,icon=TaskIcon.PERSON,scheduleDefaultsJson=liveDefaults.stored()),
             TaskRow("C","Another","",5,Owner.FRAME,"a-last",null),TaskRow("retired","Removed","",0,Owner.REMOVED,null,null),
             TaskRow("done","Done","",0,Owner.DONE,null,null,completedFromPosition=0)))
-        p.insertItems(listOf(FrameItemRow("z-first",0,"B","Saved B","historic",15,snapshotJson.encodeToString(snapshot),icon=TaskIcon.EVENT),
+        p.insertItems(listOf(FrameItemRow("z-first",0,"B","Saved B","historic",15,snapshotJson.encodeToString(snapshot),icon=TaskIcon.EVENT,
+            scheduleDefaultsJson=savedDefaults.stored()),
             FrameItemRow("z-first",1,"retired","Old title","",0,null),FrameItemRow("a-last",0,"C","Another","",5,null),
             FrameItemRow("a-last",1,"A","Reference only","",30,null,referenceOnly=true)))
-        s.write(ScheduleRow("A","A",null,null,true,null,41)); s.writeSegments(listOf(SegmentRow("A",DailySegment(day,540,"UTC",30))))
+        s.write(ScheduleRow("A","A",null,null,true,null,41)); s.writeSegments(listOf(SegmentRow("A",series)))
         s.write(ExceptionRow("A",day,moved,moved+1_800_000L,41)); s.complete(CompletionRow(repeatKey.storageKey()))
         s.putPolicy(ReminderSubject.Occurrence(repeatKey),ReminderPolicy(false,listOf(ReminderRule("start",ReminderWhen.BeforeStart(0)))))
         db.courseDao().put(TermRow(term.id,MANUAL_SOURCE,day,term.weeks,term.initial,null)); db.courseDao().insert(listOf(CourseRow(term.id,MANUAL_SOURCE,meeting).apply { occurrenceVersion=41 }))
@@ -91,6 +99,10 @@ class BackupRestoreTransactionTest {
             assertEquals(Owner.REMOVED,p.tasks(listOf("retired")).single().owner); assertEquals(Owner.DONE,p.tasks(listOf("done")).single().owner)
             assertEquals(listOf("B"),p.restorableIds("z-first")); assertEquals(listOf("C"),p.restorableIds("a-last"))
             val schedule=ScheduleReader(db.scheduleDao()); val actual=schedule.resolve(repeatKey,ZoneOffset.UTC)!!; assertEquals(moved,actual.startMillis); assertTrue(actual.completed); assertEquals(1L,actual.version)
+            assertEquals(series,db.scheduleDao().segments(listOf("A")).single().segment)
+            assertNull(schedule.resolve(OccurrenceKey.Schedule("A",day+1),ZoneOffset.UTC))
+            val thursday = requireNotNull(schedule.resolve(OccurrenceKey.Schedule("A",day+3),ZoneOffset.UTC))
+            assertEquals((day+4)*86_400_000L+540*60_000L,thursday.startMillis)
             assertEquals(listOf("start"),db.scheduleDao().policy(ReminderSubject.Occurrence(repeatKey)).rules.map { it.id }); assertNull(db.alarmDao().status(repeatKey.storageKey(),"old",moved))
             assertEquals(DeliveryStatus.DISMISSED,db.alarmDao().status(repeatKey.storageKey(),"keep",moved))
             assertEquals(meeting,db.courseDao().meetings("T",MANUAL_SOURCE).single().meeting); assertTrue(db.scheduleDao().completed(course.storageKey())); assertEquals("bell",db.scheduleDao().policy(ReminderSubject.Occurrence(course)).rules.single().id)
@@ -98,6 +110,10 @@ class BackupRestoreTransactionTest {
             assertEquals(listOf(GraphEdge("source","template")),db.graphDao().edges("g")); assertEquals(GraphLink.Occurrence("A",day),db.graphDao().nodes("g").first().link); assertNull(db.graphDao().nodes("g").last().link)
             assertEquals(newPhoto,db.countdownDao().one("D")!!.backgroundId); val settings=p.settings()!!; assertEquals(1L,settings.revision); assertTrue(settings.keepRestoredFrames); assertEquals(RestorePolicy.APPEND,settings.restorePolicy); assertEquals(setOf(newPhoto),decodeAppearance(settings.appearance).backgroundIds()); assertTrue(settings.onboardingVersion>0)
         }
+        val workspace=target.state()
+        assertEquals(pending,workspace.queue.single().scheduleDefaults)
+        val item=workspace.frames.single { it.id=="z-first" }.items.first()
+        assertEquals(savedDefaults,item.scheduleDefaults); assertEquals(liveDefaults,item.current?.scheduleDefaults)
         val history=db.conversationHistory(); val thread=history.observeConversations().first().single(); val messages=history.observeMessages(thread.id).first(); assertEquals(listOf(newDoc,image),messages.first().attachments.map { it.id })
         val savedEvent=messages.last().event!!; assertEquals(ProposalStatus.PROPOSED,savedEvent.status)
         assertEquals(newPhoto,(savedEvent.changes.first().before as AppearanceSnapshot).value.background.imageId); assertEquals(newPhoto,(savedEvent.changes.last().after as CountdownSnapshot).value.backgroundId)
@@ -118,10 +134,13 @@ class BackupRestoreTransactionTest {
         val plan=preview(data); assertTrue(plan.impacts.isNotEmpty()); assertEquals(BackupCounts(updated=1,removed=1),plan.counts[BackupPart.QUEUE]); apply(data)
         target.db.withTransaction { val db=target.db; val p=db.plannerDao(); assertEquals(listOf("A"),p.queueIds()); assertEquals("Queued",p.currentTask("A")!!.title); assertEquals(500L,db.scheduleDao().header("A")!!.root.startMillis)
             assertEquals("Immutable",p.savedItems("history").single().title); assertEquals(Owner.REMOVED,p.tasks(listOf("lost")).single().owner) }
+        assertEquals(pending,target.state().queue.single().scheduleDefaults)
     }
     @Test fun stackOnlyRestoresOwnersAndHistoricalMissingSourcesWithoutCreatingQueueTasks()=runBlocking {
         fixture(); val data=transfer(setOf(BackupPart.STACK)); apply(data); val db=target.db
         db.withTransaction { val p=db.plannerDao(); assertEquals(listOf("B"),p.restorableIds("z-first")); assertEquals(listOf("C"),p.restorableIds("a-last")); assertTrue(p.queueIds().isEmpty()); assertNull(p.currentTask("A")); assertNull(db.scheduleDao().header("B")); assertEquals(snapshot,p.savedItems("z-first").first().savedSchedule()); assertTrue(p.savedItems("a-last").last().referenceOnly) }
+        val b=target.state().frames.single { it.id=="z-first" }.items.first()
+        assertEquals(savedDefaults,b.scheduleDefaults); assertEquals(liveDefaults,b.current?.scheduleDefaults)
     }
     @Test fun sameFrameIdWithoutAnOwningHistoricalItemReopensCompletionIntoQueue()=runBlocking {
         fixture(); val data=transfer(setOf(BackupPart.STACK))
@@ -159,9 +178,66 @@ class BackupRestoreTransactionTest {
         assertTrue(generateSequence(error) { it.cause }.any { it.message?.contains("injected write failure")==true })
         target.reopen(); target.db.withTransaction { val db=target.db; assertEquals(listOf("keep"),db.plannerDao().queueIds()); assertTrue(db.plannerDao().frames().isEmpty()); assertNull(db.plannerDao().settings()); assertNull(db.scheduleDao().header("A")); assertTrue(db.courseDao().terms().isEmpty()); assertTrue(db.graphDao().list().isEmpty()) }
     }
+    @Test fun legacyManifestRejectsNewRecordFieldsAndNestedVersions() {
+        val parts = setOf(BackupPart.QUEUE, BackupPart.STACK, BackupPart.HISTORY, BackupPart.TODAY)
+        val tables = BackupTables(target.db)
+        check(dir.mkdirs())
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        ArchiveCodec.read(FullBackupLayout, assets.open("backup/v1-daily.zip"), { name ->
+            if (name.startsWith("records/")) File(dir, name.substringAfter('/')).outputStream() else ByteArrayOutputStream()
+        })
+        val baseline = tables.read(parts, dir, 1)
+        assertEquals(1, baseline.counts.getValue(BackupPart.QUEUE))
+        fun rejects(part: BackupPart, old: String, injected: String) {
+            val file = File(dir, "${part.wire}.jsonl")
+            val text = file.readText()
+            require(old in text)
+            try {
+                file.writeText(text.replaceFirst(old, injected))
+                assertTrue("Accepted injected v2 field in ${part.wire}: $injected",
+                    runCatching { tables.read(parts, dir, 1) }.exceptionOrNull() is IllegalArgumentException)
+            } finally { file.writeText(text) }
+        }
+        rejects(BackupPart.QUEUE, "\"owner\":\"QUEUE\"", "\"owner\":\"QUEUE\",\"scheduleDefaults\":{}")
+        rejects(BackupPart.STACK, "\"payloadVersion\":1", "\"payloadVersion\":2")
+        rejects(BackupPart.STACK, "\"type\":\"daily\"", "\"type\":\"series\"")
+        rejects(BackupPart.HISTORY, "\"explicitExceptions\":0", "\"explicitExceptions\":0,\"first\":null")
+        rejects(BackupPart.TODAY, "\"fromDay\":", "\"repeatEvery\":2,\"fromDay\":")
+        rejects(BackupPart.TODAY, "\"fromDay\":", "\"rule\":{\"unit\":\"DAILY\"},\"fromDay\":")
+    }
+
+    @Test fun historyOnlyTransferChecksTaskAndSystemRulesInsideBothSnapshotKinds() {
+        val tables = BackupTables(target.db)
+        val parts = setOf(BackupPart.HISTORY)
+        check(dir.mkdirs())
+        val file = File(dir, "history.jsonl")
+        fun read(series: ScheduleSummary, nested: ScheduleSummary, first: ExactInterval? = null): IncomingTables {
+            val item = FrameItemSnapshot(nested.id,0,"Saved","",0,null,null,true,schedule=nested)
+            val event = ChatEvent(ProposalStatus.APPLIED,listOf(
+                PlannerChange(series.id,null,SeriesSnapshot("Series",series,0,first=first)),
+                PlannerChange("f",null,FrameSnapshot("Paused",0,FrameSource.PUSH,listOf(item)))))
+            val lines: List<BackupRecord> = listOf(BThread(1,"day","Record",0,7,null),BMessage(7,1,HistoryRole.NOTICE,"",event))
+            file.writeText(lines.joinToString("\n",postfix="\n") { backupFormat.encodeToString<BackupRecord>(it) })
+            return tables.read(parts,dir)
+        }
+        val task = ScheduleSummary("B",SchedulePattern.Series(listOf(series)))
+        val daily = SeriesSegment(day,540,null,0)
+        val wake = ScheduleSummary(RoutineKind.WAKE.scheduleId,SchedulePattern.Series(listOf(daily)),role=RoutineKind.WAKE)
+        assertEquals(2,read(wake,task).counts.getValue(BackupPart.HISTORY))
+        val badTask = task.copy(pattern=SchedulePattern.Series(listOf(series.copy(zone=null))))
+        val badWake = wake.copy(pattern=SchedulePattern.Series(listOf(daily.copy(rule=fortnight))))
+        for (bad in listOf(badTask,badWake)) {
+            assertTrue(runCatching { read(bad,task) }.exceptionOrNull() is IllegalArgumentException)
+            assertTrue(runCatching { read(wake,bad) }.exceptionOrNull() is IllegalArgumentException)
+        }
+        val outside = ExactInterval(Long.MAX_VALUE,Long.MAX_VALUE)
+        assertTrue(runCatching { read(wake,task,first=outside) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { read(wake,task.copy(pattern=SchedulePattern.Once(outside))) }.exceptionOrNull() is IllegalArgumentException)
+    }
+
     @Test fun confirmStampDetectsStatusOnlyChatChangeAndDeletionWithoutPlannerRevision()=runBlocking {
         fixture(); val data=transfer(setOf(BackupPart.QUEUE)); val history=target.db.conversationHistory(); val sent=history.sendUser(null,"day","old",null,emptyList()); val id=history.propose(sent.conversationId,event)
-        val first=preview(data).stamp; history.updateEvent(id,Json.encodeToString(event.copy(status=ProposalStatus.DISCARDED))); val second=preview(data).stamp; assertNotEquals(first,second); history.delete(sent.conversationId); assertNotEquals(second,preview(data).stamp)
+        val first=preview(data).stamp; history.updateEvent(id,historyJson.encodeToString(event.copy(status=ProposalStatus.DISCARDED))); val second=preview(data).stamp; assertNotEquals(first,second); history.delete(sent.conversationId); assertNotEquals(second,preview(data).stamp)
     }
     @Test fun explicitEmptyQueueClearsOnlyQueueAndOversizedOrInvalidUtf8NeverPreviews()=runBlocking {
         target.db.withTransaction {

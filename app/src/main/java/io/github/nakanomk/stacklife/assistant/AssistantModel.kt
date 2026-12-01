@@ -392,7 +392,7 @@ internal class AssistantModel(private val api: PlannerApi, val connections: Conn
     }
 
     private suspend fun saveEvent(id: Long, event: ChatEvent): Boolean = try {
-        val json = withContext(Dispatchers.Default) { Json.encodeToString(event) }
+        val json = withContext(Dispatchers.Default) { io.github.nakanomk.stacklife.planner.historyJson.encodeToString(event) }
         history.updateEvent(id, json) == 1
     } catch (e: CancellationException) { throw e }
       catch (_: Exception) { false }

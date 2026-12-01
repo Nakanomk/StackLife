@@ -21,6 +21,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.nakanomk.stacklife.R
+import io.github.nakanomk.stacklife.appearance.PlannerAlertDialog
 import io.github.nakanomk.stacklife.appearance.removePartialArchive
 import io.github.nakanomk.stacklife.i18n.uiText
 import io.github.nakanomk.stacklife.workspace.*
@@ -143,14 +144,14 @@ internal fun BackupScreen(archive: FullBackup, back: () -> Unit) {
             if (transfer.message.isNotEmpty()) item { Text(transfer.message) }
         }
     }
-    if (warning) AlertDialog(onDismissRequest = { warning = false }, title = { Text(uiText("Save a readable backup?", "保存可读取的备份？")) },
+    if (warning) PlannerAlertDialog(onDismissRequest = { warning = false }, title = { Text(uiText("Save a readable backup?", "保存可读取的备份？")) },
         text = { Text(uiText("This file can contain your API key and personal schedule. Save it in a trusted location. To omit the key, go back and uncheck it.", "文件可能包含可读取的 API Key 和私人日程。只保存到可信位置；若不包含密钥，请返回取消勾选。")) },
         confirmButton = { TextButton(onClick = ::createFile) { Text(uiText("Choose location", "选择保存位置")) } },
         dismissButton = { TextButton(onClick = { warning = false }) { Text(stringResource(R.string.ui_cancel)) } })
     val subset = transfer.subset; val review = transfer.review
     if (subset != null) key(subset) {
         var selected by remember { mutableStateOf(subset.source.parts) }
-        AlertDialog(onDismissRequest = { subset.answer.complete(null) }, title = { Text(uiText("Choose categories to restore", "选择恢复分类")) }, text = {
+        PlannerAlertDialog(onDismissRequest = { subset.answer.complete(null) }, title = { Text(uiText("Choose categories to restore", "选择恢复分类")) }, text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                 Text(secretHint(subset.source.containsKey)); for (part in BackupPart.entries) if (part in subset.source.parts) CheckRow(part.label(), part in selected) {
                     selected = if (part in selected) selected - part else selected + part
@@ -158,7 +159,7 @@ internal fun BackupScreen(archive: FullBackup, back: () -> Unit) {
             }
         }, confirmButton = { TextButton(enabled = selected.isNotEmpty(), onClick = { subset.answer.complete(selected) }) { Text(uiText("Review changes", "核对差异")) } },
             dismissButton = { TextButton(onClick = { subset.answer.complete(null) }) { Text(stringResource(R.string.ui_cancel)) } })
-    } else if (review != null) AlertDialog(onDismissRequest = { transfer.decide(false) }, title = { Text(uiText("Replace selected categories?", "替换所选分类？")) }, text = {
+    } else if (review != null) PlannerAlertDialog(onDismissRequest = { transfer.decide(false) }, title = { Text(uiText("Replace selected categories?", "替换所选分类？")) }, text = {
         val data = review.source
         Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (data.refreshed) Text(stringResource(R.string.transfer_refreshed))
@@ -168,6 +169,6 @@ internal fun BackupScreen(archive: FullBackup, back: () -> Unit) {
         }
     }, confirmButton = { TextButton(enabled = review.source.conflicts.isEmpty() && !transfer.saving, onClick = { transfer.decide(true) }) { Text(stringResource(R.string.transfer_replace)) } },
         dismissButton = { TextButton(onClick = { transfer.decide(false) }) { Text(stringResource(R.string.ui_cancel)) } })
-    else if (transfer.busy) AlertDialog(onDismissRequest = transfer::cancel, title = { Text(backupTitle) }, text = { Text(stringResource(R.string.transfer_busy)) },
+    else if (transfer.busy) PlannerAlertDialog(onDismissRequest = transfer::cancel, title = { Text(backupTitle) }, text = { Text(stringResource(R.string.transfer_busy)) },
         confirmButton = {}, dismissButton = { if (!transfer.saving) TextButton(onClick = transfer::cancel) { Text(stringResource(R.string.ui_cancel)) } })
 }

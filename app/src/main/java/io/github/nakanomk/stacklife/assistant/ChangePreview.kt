@@ -79,11 +79,7 @@ internal fun ChangePreview(change: PlannerChange, modifier: Modifier = Modifier)
                 is SeriesSnapshot -> {
                     PreviewTitle(snapshot.title)
                     Text(io.github.nakanomk.stacklife.workspace.scheduleText(snapshot.schedule))
-                    (snapshot.schedule.pattern as? SchedulePattern.Daily)?.segments?.forEach { r ->
-                        val first = LocalDate.ofEpochDay(r.fromDay)
-                        Text(if (r.endDay == null) uiText("From $first", "从 $first 起") else "$first – ${LocalDate.ofEpochDay(r.endDay)}")
-                        CardMetadata { Text(LocalTime.ofSecondOfDay(r.minute * 60L).toString()); Text(r.zone ?: uiText("Device time zone", "跟随设备时区")); Text(uiText("${r.minutes} min","${r.minutes} 分钟")) }
-                    }
+                    snapshot.first?.let { Text(io.github.nakanomk.stacklife.workspace.scheduledRange(it.startMillis,it.endMillis)) }
                     if (snapshot.explicitExceptions > 0) Text(uiText("Explicit exceptions: ${snapshot.explicitExceptions}", "保留的单次例外：${snapshot.explicitExceptions}"))
                 }
                 is OccurrenceSnapshot -> {
@@ -174,6 +170,12 @@ internal fun ChangePreview(change: PlannerChange, modifier: Modifier = Modifier)
     }
 }
 
+@Composable private fun DefaultsPreview(defaults: TaskScheduleDefaults) {
+    Text(uiText("Defaults for first placement", "首次安排时使用的默认值")); Text(defaults.repeat.summary())
+    val rules = defaults.reminders ?: initialReminderPolicy.rules
+    if (rules.isEmpty()) Text(uiText("No reminders","不提醒"))
+    else for (r in rules) Text(io.github.nakanomk.stacklife.reminders.ReminderRuleLabel(r.time))
+}
 @Composable private fun TaskPreview(task: TaskSnapshot, other: TaskSnapshot?) {
     io.github.nakanomk.stacklife.workspace.TaskIconTitle(task.icon) { PreviewTitle(task.title) }
     CardMetadata {
@@ -183,6 +185,9 @@ internal fun ChangePreview(change: PlannerChange, modifier: Modifier = Modifier)
             Owner.FRAME -> uiText("In a saved frame", "在栈帧中")
             Owner.DONE -> uiText("Completed", "已完成"); Owner.REMOVED -> uiText("Removed", "已移出")
         })
+    }
+    if (task.scheduleDefaults != neutralDefaults || other?.scheduleDefaults?.let { it != neutralDefaults } == true) {
+        DefaultsPreview(task.scheduleDefaults)
     }
     if (task.notes.isNotEmpty() || !other?.notes.isNullOrEmpty()) PreviewNote(task.notes)
 }
@@ -233,6 +238,7 @@ internal fun snapshotTime(millis: Long, zone: ZoneId): String = Instant.ofEpochM
             else -> uiText("Snapshot only", "仅历史快照") }) }
         if (item.schedule != null) Text(io.github.nakanomk.stacklife.workspace.scheduleText(item.schedule))
         else if (item.startMillis != null && item.endMillis != null) Text("${snapshotTime(item.startMillis, ZoneId.systemDefault())} – ${snapshotTime(item.endMillis, ZoneId.systemDefault())}")
+        if (item.scheduleDefaults != neutralDefaults) DefaultsPreview(item.scheduleDefaults)
         if (item.notes.isNotEmpty()) CardSummary(remember(item.notes) { markdownSummary(item.notes) })
     }
 }

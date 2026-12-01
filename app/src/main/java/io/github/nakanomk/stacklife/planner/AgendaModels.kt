@@ -20,14 +20,14 @@ internal val RoutineKind.scheduleId: String get() = "system:$name"
 @Serializable
 sealed interface SchedulePattern {
     @Serializable @SerialName("once") data class Once(val interval: ExactInterval) : SchedulePattern
-    @Serializable @SerialName("daily") data class Daily(val segments: List<DailySegment>) : SchedulePattern {
+    @Serializable @SerialName("series") data class Series(val segments: List<SeriesSegment>) : SchedulePattern {
         init {
-            require(segments.isNotEmpty() && (1 until segments.size).all { segments[it-1].fromDay < segments[it].fromDay }) {
-                uiText("Daily segments must have distinct dates in order.", "每日系列的生效日期必须唯一且有序。")
+            require((1 until segments.size).all { segments[it-1].fromDay < segments[it].fromDay }) {
+                uiText("Series segments must have distinct dates in order.", "重复系列的生效日期必须唯一且有序。")
             }
         }
-        internal fun segmentFor(day: Long): DailySegment? {
-            val i = segments.binarySearchBy(day, selector = DailySegment::fromDay)
+        internal fun segmentFor(day: Long): SeriesSegment? {
+            val i = segments.binarySearchBy(day, selector = SeriesSegment::fromDay)
             return segments.getOrNull(if (i >= 0) i else -i - 2)?.takeIf { it.endDay == null || day <= it.endDay }
         }
     }
@@ -36,18 +36,26 @@ sealed interface SchedulePattern {
 @Serializable
 data class ScheduleSummary(val id: String, val pattern: SchedulePattern, val enabled: Boolean = true, val role: RoutineKind? = null)
 
-@Serializable data class SavedSchedule(val payloadVersion: Int = 1, val schedule: ScheduleSummary,
+@Serializable data class SavedSchedule(val payloadVersion: Int = 2, val schedule: ScheduleSummary,
     val occurrenceInterval: ExactInterval? = null)
+
+sealed interface OccurrenceEdit {
+    data class MoveThis(val interval: ExactInterval) : OccurrenceEdit
+    data class Retime(val minute: Int, val zone: String?, val minutes: Int, val deltaDays: Int = 0) : OccurrenceEdit
+    data class ReplaceRule(val anchorDay: Long, val rule: RepeatRule, val minute: Int, val zone: String?, val minutes: Int) : OccurrenceEdit
+    data object Cancel : OccurrenceEdit
+}
 
 enum class EditScope { THIS, FOLLOWING, ALL }
 
 /** Local read result. No raw note or course identity is automatically authorized for a provider. */
 data class AgendaOccurrence(val key: OccurrenceKey, val title: String, val notes: String, val startMillis: Long,
     val endMillis: Long, val completed: Boolean, val version: Long, val taskId: String? = null, val owner: Owner? = null,
-    val course: ScheduledCourse? = null, val role: RoutineKind? = null, val conflicts: List<String> = emptyList(), val icon: TaskIcon = TaskIcon.AUTO) {
+    val course: ScheduledCourse? = null, val role: RoutineKind? = null, val conflicts: List<String> = emptyList(), val icon: TaskIcon = TaskIcon.AUTO,
+    val repeatRule: RepeatRule? = null, val courseColorIndex: Int? = null) {
     internal val stableKey = key.storageKey()
     val point: Boolean get() = startMillis == endMillis
-    val daily: Boolean get() = (key as? OccurrenceKey.Schedule)?.originalDay != null
+    val repeating: Boolean get() = (key as? OccurrenceKey.Schedule)?.originalDay != null
     val editable: Boolean get() = role != null || course?.source == io.github.nakanomk.stacklife.courses.MANUAL_SOURCE ||
         taskId != null && owner != Owner.REMOVED
 }

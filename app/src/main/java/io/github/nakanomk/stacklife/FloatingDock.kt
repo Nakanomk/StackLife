@@ -119,7 +119,7 @@ private fun DockScaffold(short: Boolean, wideRow: Boolean, navigationBar: (@Comp
         val page = if (source != null) rememberGraphicsLayer() else null
         Box(Modifier.fillMaxSize()) {
             val capture = if (page == null) Modifier else Modifier.graphicsLayer().drawWithContent {
-                page.record { this@drawWithContent.drawContent() }
+                page.record(block = recordDrawContent)
                 drawLayer(page)
             }
             Box(Modifier.fillMaxSize().then(capture)) { content(insets) }
@@ -190,7 +190,8 @@ private fun DockedNavigation(tabs: List<Destination>, active: String, onSelect: 
                     }
                 }
             }
-        } else NavigationBar(bar, windowInsets = WindowInsets(0), containerColor = if (glass) Color.Transparent else colors.surfaceContainer) {
+        } else NavigationBar(if (showLabels) bar else bar.height(56.dp), windowInsets = WindowInsets(0),
+            containerColor = if (glass) Color.Transparent else colors.surfaceContainer) {
             for (tab in tabs) key(tab.key) {
                 NavigationBarItem(selected = tab.key == active, onClick = { onSelect(tab.key) },
                     icon = { DockIcon(tab.key, LocalContentColor.current) },

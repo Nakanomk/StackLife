@@ -1,5 +1,7 @@
 package io.github.nakanomk.stacklife.storage
 
+import androidx.room.ColumnInfo
+import androidx.room.Ignore
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -9,18 +11,33 @@ import io.github.nakanomk.stacklife.planner.*
 
 @Entity(tableName = "agenda_schedules", foreignKeys = [ForeignKey(entity = TaskRow::class, parentColumns = ["id"],
     childColumns = ["taskId"], onDelete = ForeignKey.CASCADE)], indices = [Index(value = ["taskId"], unique = true),
-    Index(value = ["role"], unique = true), Index(value = ["startMillis"]), Index(value = ["endMillis"])])
+    Index(value = ["role"], unique = true), Index(value = ["startMillis","endMillis"]), Index(value = ["endMillis"])])
 internal data class ScheduleRow(@PrimaryKey val id: String, val taskId: String?, val startMillis: Long?, val endMillis: Long?,
     val enabled: Boolean, val role: RoutineKind?, val version: Long)
 
 @Entity(tableName = "agenda_schedule_segments", primaryKeys = ["scheduleId", "fromDay"],
     foreignKeys = [ForeignKey(entity = ScheduleRow::class, parentColumns = ["id"], childColumns = ["scheduleId"], onDelete = ForeignKey.CASCADE)])
-internal data class SegmentRow(val scheduleId: String, @Embedded val segment: DailySegment)
+internal data class SegmentRow(val scheduleId: String, @Embedded val fields: SegmentFields) {
+    @Ignore constructor(id: String, segment: SeriesSegment) : this(id, SegmentFields(segment))
+    @get:Ignore val segment get() = fields.domain()
+}
+internal data class SegmentFields(val fromDay: Long, val minute: Int, val zone: String?, val minutes: Int, val endDay: Long?,
+    val anchorDay: Long?, @ColumnInfo(defaultValue = "'DAILY'") val frequency: RepeatUnit,
+    @ColumnInfo(defaultValue = "1") val repeatEvery: Int, @ColumnInfo(defaultValue = "0") val weekdayMask: Int,
+    val monthOrdinal: Int?, val untilDay: Long?, val repeatCount: Int?, @ColumnInfo(defaultValue = "0") val dateShiftDays: Int) {
+    @Ignore constructor(s: SeriesSegment) : this(s.fromDay,s.minute,s.zone,s.minutes,s.endDay,s.anchorDay,s.rule.unit,s.rule.every,
+        s.rule.weekdayMask,s.rule.monthOrdinal,(s.rule.end as? RepeatEnd.Until)?.inclusiveDay,(s.rule.end as? RepeatEnd.Count)?.total,s.dateShiftDays)
+    fun domain(): SeriesSegment {
+        require(untilDay == null || repeatCount == null)
+        val end = untilDay?.let { RepeatEnd.Until(it) } ?: repeatCount?.let { RepeatEnd.Count(it) } ?: RepeatEnd.Never
+        return SeriesSegment(fromDay,minute,zone,minutes,endDay,anchorDay ?: fromDay,RepeatRule(frequency,repeatEvery,weekdayMask,monthOrdinal,end),dateShiftDays)
+    }
+}
 
 /** Null start/end is an explicit cancellation; originalDay remains unchanged when moved. */
 @Entity(tableName = "agenda_exceptions", primaryKeys = ["scheduleId", "originalDay"],
     foreignKeys = [ForeignKey(entity = ScheduleRow::class, parentColumns = ["id"], childColumns = ["scheduleId"], onDelete = ForeignKey.CASCADE)],
-    indices = [Index(value = ["startMillis"]), Index(value = ["endMillis"])])
+    indices = [Index(value = ["startMillis","endMillis"]), Index(value = ["endMillis"])])
 internal data class ExceptionRow(val scheduleId: String, val originalDay: Long, val startMillis: Long?, val endMillis: Long?, val version: Long)
 
 /** Explicit canonical key. Historical completion need not have an active schedule or course row. */

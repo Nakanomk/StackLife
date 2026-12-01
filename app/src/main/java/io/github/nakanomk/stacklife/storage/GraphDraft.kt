@@ -110,7 +110,7 @@ internal class GraphDraft(private val dao: GraphDao, val id: String, private val
         ?: throw InvalidCommand(uiText({ "The source event for “${label ?: link}” is missing." }, { "「${label ?: link}」的来源事件已移除。" }))
 
     private fun validateNewLink(selected: LinkedSource) {
-        if (selected.link is GraphLink.Task && selected.schedule?.pattern is SchedulePattern.Daily)
+        if (selected.link is GraphLink.Task && selected.schedule?.pattern is SchedulePattern.Series)
             throw InvalidCommand(uiText("Select a specific date of this daily event.", "请选择该每日事件的具体日期。"))
     }
 

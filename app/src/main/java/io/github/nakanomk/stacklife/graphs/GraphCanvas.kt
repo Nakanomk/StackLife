@@ -235,7 +235,7 @@ internal fun GraphCanvas(detail: GraphDetail, selected: String?, onSelect: (Stri
             }
         }
         if (nodes.isEmpty()) Text(stringResource(R.string.ui_add_first_node), Modifier.align(Alignment.Center), color = colors.onSurfaceVariant)
-        if (nodes.isNotEmpty()) ControlGroup(Modifier.align(Alignment.BottomEnd).padding(4.dp)) {
+        if (nodes.isNotEmpty()) ControlGroup(Modifier.align(Alignment.BottomEnd).padding(4.dp), separateActions = true) {
             ActionPill(stringResource(R.string.ui_auto_arrange), {
                 val height = boxes.values.maxOfOrNull { if (it.isAttached) it.size.height / scale else 0f } ?: 0f
                 val moves = arrangeGraph(detail, maxOf(56f, height) + 32f)

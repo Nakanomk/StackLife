@@ -9,7 +9,7 @@ import kotlinx.serialization.json.Json
 internal const val ALARM_ACTION = "io.github.nakanomk.stacklife.reminders.ALARM"
 internal const val COMPLETE_ACTION = "io.github.nakanomk.stacklife.reminders.COMPLETE"
 internal const val DISMISS_ACTION = "io.github.nakanomk.stacklife.reminders.DISMISS"
-internal data class ReminderTarget(val key: OccurrenceKey, val startMillis: Long)
+internal data class ReminderTarget(val key: OccurrenceKey, val startMillis: Long, val widgetDetail: Boolean = false)
 
 private fun locator(host: String, key: OccurrenceKey) = Uri.Builder().scheme("stacklife").authority(host).appendPath(key.storageKey())
 internal fun ReminderTarget.uri(): Uri = locator("occurrence", key).appendPath(startMillis.toString()).build()
@@ -18,7 +18,7 @@ internal fun Intent.reminderTarget(): ReminderTarget? {
     if (action != Intent.ACTION_VIEW || uri.scheme != "stacklife" || uri.encodedAuthority != "occurrence") return null
     val fields = uri.pathSegments
     if (fields.size != 2) return null
-    return try { ReminderTarget(Json.decodeFromString<OccurrenceKey>(fields[0]), fields[1].toLong()) }
+    return try { ReminderTarget(Json.decodeFromString<OccurrenceKey>(fields[0]), fields[1].toLong(),getBooleanExtra("io.github.nakanomk.stacklife.OPEN_WIDGET_DETAIL",false)) }
     catch (_: IllegalArgumentException) { null }
 }
 internal fun AlarmStamp.actionUri(): Uri = locator("reminder", key).appendPath(ruleId).appendPath(triggerMillis.toString())

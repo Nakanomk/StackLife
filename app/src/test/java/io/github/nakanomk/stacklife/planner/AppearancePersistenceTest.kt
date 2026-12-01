@@ -1,7 +1,10 @@
 package io.github.nakanomk.stacklife.planner
 
+import io.github.nakanomk.stacklife.assistant.decodeChatEvent
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -17,15 +20,22 @@ class AppearancePersistenceTest {
         assertEquals(flat.copy(dayScrollEffect = DayScrollEffect.WHEEL), reset)
     }
 
-    @Test fun markerLayoutRoundTripsExplicitOffAndResetsWithoutChangingMaterial() {
-        val legacy = decodeAppearance("""{"glass":false}""")
-        assertTrue(legacy.showNowLine); assertTrue(legacy.nowArrow)
-        assertEquals(legacy, decodeAppearance("""{"glass":false,"nowLine":"WAVE","nowTrail":true}"""))
-        val off = decodeAppearance("""{"glass":false,"nowLine":"OFF","nowArrow":false,"nowTrail":false}""")
-        assertEquals(legacy.copy(showNowLine = false, nowArrow = false), off)
-        assertEquals(off, decodeAppearance(encodeAppearance(off)))
-        assertEquals(off, AppearanceFields(AppearanceGroup.LAYOUT, AppearanceGroup.LAYOUT.project(off)).applyTo(legacy))
-        assertEquals(legacy, AppearanceFields(AppearanceGroup.LAYOUT, null).applyTo(off))
+    @Test fun markerLayoutHonorsExplicitAndLegacyValuesAndResetsOnlyLayout() {
+        val defaults = decodeAppearance("{}")
+        assertFalse(defaults.showNowLine); assertTrue(defaults.nowArrow)
+        val off = defaults.copy(glass = false)
+        assertEquals(off, decodeAppearance("""{"glass":false,"nowTrail":true}"""))
+        for (style in listOf("STRAIGHT", "WAVE", "OFF")) {
+            assertEquals(off.copy(showNowLine = style != "OFF"),
+                decodeAppearance("""{"glass":false,"nowLine":"$style","nowTrail":true}"""))
+        }
+        for (enabled in listOf(true, false)) {
+            val current = decodeAppearance("""{"glass":false,"showNowLine":$enabled,"nowArrow":false}""")
+            assertEquals(off.copy(showNowLine = enabled, nowArrow = false), current)
+            assertEquals(current, decodeAppearance(encodeAppearance(current)))
+            assertEquals(current.copy(glass = defaults.glass), AppearanceFields(AppearanceGroup.MATERIAL, null).applyTo(current))
+            assertEquals(off, AppearanceFields(AppearanceGroup.LAYOUT, null).applyTo(current))
+        }
     }
 
     @Test fun fourTabSettingsAndStoredChatSnapshotsDecodeBeforeStrictConstruction() {
@@ -34,8 +44,14 @@ class AppearancePersistenceTest {
         val a = decodeAppearance(old)
         assertEquals(order, a.visibleOrder); assertEquals(Destination.COURSES, a.start)
         assertTrue(a.showNavLabels)
-        val snapshot = kotlinx.serialization.json.Json.decodeFromString<ChangeSnapshot>("""{"type":"appearance","value":$old}""")
-        assertEquals(AppearanceSnapshot(a), snapshot)
+        val event = """{"status":"APPLIED","changes":[{"entityId":"appearance","before":{"type":"appearance","value":$old},"after":{"type":"appearance","value":{"showNowLine":false}}}]}"""
+        val history = decodeChatEvent(1, event)
+        assertEquals(AppearanceSnapshot(a.copy(showNowLine = true)), history.changes.single().before)
+        assertEquals(AppearanceSnapshot(Appearance(showNowLine = false)), history.changes.single().after)
+        val saved = historyJson.encodeToString(history)
+        val change = historyJson.parseToJsonElement(saved).jsonObject.getValue("changes").jsonArray.single().jsonObject
+        assertEquals(JsonPrimitive(false), change.getValue("after").jsonObject.getValue("value").jsonObject["showNowLine"])
+        assertEquals(history, decodeChatEvent(2, saved))
         val selected = a.withVisible(setOf(Destination.COUNTDOWN,Destination.GRAPHS)).copy(showNavLabels = false)
         assertEquals(Destination.COUNTDOWN, selected.start); assertEquals(selected, decodeAppearance(encodeAppearance(selected)))
         val future = decodeAppearance("""{"order":["FUTURE","COURSES"],"visible":["FUTURE","GRAPHS"],"start":"FUTURE","pageBackgrounds":{"FUTURE":{"other":true}}}""")

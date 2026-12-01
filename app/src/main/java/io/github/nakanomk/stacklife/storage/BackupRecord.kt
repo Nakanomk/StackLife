@@ -7,19 +7,20 @@ import io.github.nakanomk.stacklife.planner.*
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-/** v1 wire types. No table names, SQL, database rowids, local revisions or notification receipts. */
+/** Portable wire types. No table names, SQL, database rowids, local revisions or notification receipts. */
 @Serializable internal sealed interface BackupRecord
 @Serializable @SerialName("task") internal data class BTask(val id:String, val title:String, val notes:String, val minutes:Int,
-    val owner:Owner, val frameId:String?, val position:Int?, val completedFromFrame:String?, val completedFromPosition:Int?, val icon:TaskIcon):BackupRecord {
-    fun row() = TaskRow(id,title,notes,minutes,owner,frameId,position,completedFromFrame,completedFromPosition,icon)
+    val owner:Owner, val frameId:String?, val position:Int?, val completedFromFrame:String?, val completedFromPosition:Int?, val icon:TaskIcon,
+    val scheduleDefaults:TaskScheduleDefaults = neutralDefaults):BackupRecord {
+    fun row() = TaskRow(id,title,notes,minutes,owner,frameId,position,completedFromFrame,completedFromPosition,icon,scheduleDefaults.stored())
     fun removed() = copy(owner=Owner.REMOVED,frameId=null,position=null,completedFromFrame=null,completedFromPosition=null)
 }
 @Serializable @SerialName("frame") internal data class BFrame(val id:String,val reason:String,val savedAt:Long,val source:FrameSource,val order:Int):BackupRecord
 @Serializable @SerialName("frameItem") internal data class BItem(val frameId:String,val position:Int,val taskId:String,val title:String,val notes:String,
-    val minutes:Int,val saved:SavedSchedule?,val referenceOnly:Boolean,val occurrenceDay:Long?,val ownedTaskId:String?,val icon:TaskIcon):BackupRecord
+    val minutes:Int,val saved:SavedSchedule?,val referenceOnly:Boolean,val occurrenceDay:Long?,val ownedTaskId:String?,val icon:TaskIcon,val scheduleDefaults:TaskScheduleDefaults = neutralDefaults):BackupRecord
 @Serializable @SerialName("schedule") internal data class BSchedule(val id:String,val taskId:String?,val once:ExactInterval?,val enabled:Boolean,
     val role:RoutineKind?,val sourceOwner:Owner?):BackupRecord
-@Serializable @SerialName("segment") internal data class BSegment(val scheduleId:String,val value:DailySegment):BackupRecord
+@Serializable @SerialName("segment") internal data class BSegment(val scheduleId:String,val value:SeriesSegment):BackupRecord
 @Serializable @SerialName("exception") internal data class BException(val scheduleId:String,val originalDay:Long,val moved:ExactInterval?):BackupRecord
 @Serializable @SerialName("completion") internal data class BCompletion(val key:OccurrenceKey):BackupRecord
 @Serializable @SerialName("reminders") internal data class BPolicy(val subject:ReminderSubject,val inherit:Boolean):BackupRecord

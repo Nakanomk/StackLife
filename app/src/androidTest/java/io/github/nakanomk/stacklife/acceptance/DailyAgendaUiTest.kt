@@ -9,6 +9,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.nakanomk.stacklife.StackLifeApp
 import io.github.nakanomk.stacklife.WorkspaceViewModel
 import io.github.nakanomk.stacklife.planner.*
+import io.github.nakanomk.stacklife.courses.*
+import io.github.nakanomk.stacklife.reminders.ReminderTarget
+import io.github.nakanomk.stacklife.reminders.reminderTarget
+import io.github.nakanomk.stacklife.widget.eventIntent
 import io.github.nakanomk.stacklife.planner.PlannerCommand.*
 import java.time.*
 import kotlinx.coroutines.flow.first
@@ -31,6 +35,35 @@ class DailyAgendaUiTest {
         return ui.onNode(matcher)
     }
     private fun day() = runBlocking { store.api.observe(query).first() as DayPlan }
+    @Test fun widgetCourseClickOpensTheExactCourseInTodayWithItsActions() {
+        val monday=query.date.with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        val term=TermSpec("Fixture",monday,2,BellSchedule.SUMMER)
+        val a=term.meeting(1,1,"并课","东教一",1,2); val b=term.meeting(1,1,"并课","西教二",1,2)
+        runBlocking { store.apply(CourseImport(store.api.stageCourseImport(term,listOf(a,b)))) }
+        val occurrence=OccurrenceKey.Course(CourseOccurrenceId.of(term.id,HUST_SOURCE,b))
+        val click=eventIntent(ui.activity,ReminderTarget(occurrence,b.startMillis)).reminderTarget()
+        ui.setContent { StackLifeApp(viewModel { WorkspaceViewModel(store.api) },reminder=click) }
+        await(hasTestTag("course-detail")).assertIsDisplayed()
+        ui.onNode(hasText("西教二",substring=true) and hasAnyAncestor(hasTestTag("course-detail"))).assertExists()
+    }
+    @Test fun advancedDefaultsStayInTheTrayUntilReviewedFirstPlacement() {
+        show(); await(hasTestTag("add-task")).performClick(); await(hasTestTag("title:0")).performTextInput("双周核对")
+        await(hasText("高级设置") and hasClickAction()).performScrollTo().performClick()
+        await(hasTestTag("repeat-frequency")).performScrollTo().performClick(); ui.onNode(hasText("每周",substring=true) and isSelectable()).performClick()
+        ui.chooseNumber("repeat-every",2)
+        await(hasText("事件类型") and hasClickAction()).performScrollTo().performTouchInput { click() }
+        await(hasText("单点事件") and isSelectable()).performClick()
+        await(hasText("沿用默认：提前 15 分钟")).performScrollTo().performClick()
+        await(hasText("添加到队列") and hasClickAction()).performClick(); ui.waitUntil(8_000) { day().tray.any { it.title=="双周核对" } }
+        val task=day().tray.single(); val rule=RepeatRule(RepeatUnit.WEEKLY,2)
+        assertNull(task.schedule); assertTrue(day().occurrences.isEmpty()); assertEquals(0,task.minutes)
+        assertEquals(TaskScheduleDefaults(rule,emptyList()),task.scheduleDefaults)
+        await(hasTestTag("tray:${task.id}")).performClick(); await(hasTestTag("slot:length")).assertTextContains("单点事件")
+        await(hasText("保存时段") and hasClickAction() and isEnabled()).performScrollTo().performClick()
+        ui.waitUntil(8_000) { day().occurrences.any { it.taskId==task.id } }
+        val scheduled=day().occurrences.single(); assertEquals(OccurrenceKey.Schedule(task.id,query.date.toEpochDay()),scheduled.key)
+        assertEquals(rule,scheduled.repeatRule); assertTrue(scheduled.point); assertTrue(day().tray.isEmpty())
+    }
     @Test fun checkboxDoesNotLaunchEditorAndRoutineChangesAreVisibleAcrossDates() {
         val start = query.date.atTime(10,0).atZone(query.zone).toOffsetDateTime()
         runBlocking { store.apply(TaskAdd(TaskInput("校对", ref = "t")), once("@t", start, 30)) }

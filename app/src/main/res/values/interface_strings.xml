@@ -191,13 +191,13 @@
     <string name="ui_source_swap">Saved before a swap</string>
     <string name="ui_source_graph">Generated from graph</string>
     <string name="ui_add_reason">Add reason</string>
-    <string name="ui_select_to_restore">Select tasks</string>
+    <string name="ui_select_to_restore">Select</string>
     <string name="ui_restore_to_queue">Restore to queue</string>
     <string name="ui_restore_all">Restore all</string>
     <string name="ui_saved_list">List when saved</string>
     <string name="ui_empty_frame_hint">This frame is empty. Its original contents are shown below.</string>
     <string name="ui_frame_tasks">Tasks in this frame</string>
-    <string name="ui_frame_history_hint">Edit tasks without restoring them. Tasks that have left the frame are read-only.</string>
+    <string name="ui_frame_history_hint">Edit or delete tasks that still belong to the frame. The saved list stays intact.</string>
     <string name="ui_saved_slot">Scheduled when saved: %1$s to %2$s</string>
     <string name="ui_prepend_detail">Restore in the original order ahead of the current queue.</string>
     <string name="ui_append_detail">Restore in the original order after the current queue.</string>

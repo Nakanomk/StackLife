@@ -1,0 +1,19 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@drawable/widget_surface" android:orientation="vertical" android:padding="12dp">
+    <TextView style="@style/WidgetText" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="@string/widget_today" android:textStyle="bold" android:textSize="17sp" android:maxLines="1" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:gravity="center_vertical" android:orientation="horizontal">
+        <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_schedule" android:tint="@color/widget_accent" android:layout_marginEnd="7dp" />
+        <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical">
+            <TextView style="@style/WidgetText" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/widget_example_event" android:maxLines="1" />
+            <TextView android:id="@+id/widget_preview_time_1" style="@style/WidgetText" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/widget_sample_time_1" android:textColor="@color/widget_accent" android:textSize="12sp" android:maxLines="1" />
+        </LinearLayout>
+    </LinearLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:gravity="center_vertical" android:orientation="horizontal">
+        <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_schedule" android:tint="@color/widget_accent" android:layout_marginEnd="7dp" />
+        <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical">
+            <TextView style="@style/WidgetText" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/widget_example_reading" android:maxLines="1" />
+            <TextView android:id="@+id/widget_preview_time_2" style="@style/WidgetText" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/widget_sample_time_2" android:textColor="@color/widget_accent" android:textSize="12sp" android:maxLines="1" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

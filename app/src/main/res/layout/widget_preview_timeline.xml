@@ -1,0 +1,27 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@drawable/widget_surface" android:orientation="vertical" android:padding="12dp">
+    <TextView style="@style/WidgetText" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="@string/widget_timeline" android:textStyle="bold" android:textSize="17sp" android:maxLines="1" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:gravity="center_vertical" android:orientation="horizontal">
+        <FrameLayout android:layout_width="28dp" android:layout_height="match_parent" android:layout_marginEnd="8dp">
+            <TextView android:layout_width="1dp" android:layout_height="match_parent" android:background="@color/widget_accent" android:layout_gravity="center" />
+            <ImageView android:layout_width="26dp" android:layout_height="26dp" android:src="@drawable/widget_circle" android:layout_gravity="center" />
+            <ImageView android:layout_width="16dp" android:layout_height="16dp" android:src="@drawable/ic_schedule" android:tint="@color/widget_surface" android:layout_gravity="center" />
+        </FrameLayout>
+        <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical">
+            <TextView android:id="@+id/widget_preview_time_1" style="@style/WidgetText" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/widget_sample_time_1" android:textColor="@color/widget_accent" android:textSize="12sp" android:maxLines="1" />
+            <TextView style="@style/WidgetText" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/widget_example_event" android:maxLines="1" />
+        </LinearLayout>
+    </LinearLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:gravity="center_vertical" android:orientation="horizontal">
+        <FrameLayout android:layout_width="28dp" android:layout_height="match_parent" android:layout_marginEnd="8dp">
+            <TextView android:layout_width="1dp" android:layout_height="match_parent" android:background="@color/widget_accent" android:layout_gravity="center" />
+            <ImageView android:layout_width="26dp" android:layout_height="26dp" android:src="@drawable/widget_circle" android:layout_gravity="center" />
+            <ImageView android:layout_width="16dp" android:layout_height="16dp" android:src="@drawable/ic_schedule" android:tint="@color/widget_surface" android:layout_gravity="center" />
+        </FrameLayout>
+        <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical">
+            <TextView android:id="@+id/widget_preview_time_2" style="@style/WidgetText" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/widget_sample_time_2" android:textColor="@color/widget_accent" android:textSize="12sp" android:maxLines="1" />
+            <TextView style="@style/WidgetText" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/widget_example_reading" android:maxLines="1" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

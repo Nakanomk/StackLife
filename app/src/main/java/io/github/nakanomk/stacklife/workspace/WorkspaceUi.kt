@@ -42,6 +42,7 @@ import io.github.nakanomk.stacklife.RootPane
 import io.github.nakanomk.stacklife.R
 import io.github.nakanomk.stacklife.i18n.AppLanguage
 import io.github.nakanomk.stacklife.appearance.*
+import io.github.nakanomk.stacklife.planner.summary
 import io.github.nakanomk.stacklife.planner.NavStyle
 import io.github.nakanomk.stacklife.planner.PlannerCommand
 import io.github.nakanomk.stacklife.planner.SchedulePattern
@@ -92,11 +93,13 @@ internal fun Page(assistantPage: AssistantPage? = null, content: @Composable Col
     }
 }
 
+internal enum class FooterStyle { ADAPTIVE_ACTIONS, SEPARATE_ACTIONS, PANEL }
+
 /** Header and optional dock are drawn after the scrolling plane; neither can record itself. */
 @Composable
 internal fun PageChrome(title: String, back: () -> Unit, backEnabled: Boolean = true,
     footer: (@Composable () -> Unit)? = null, headerAction: (@Composable () -> Unit)? = null,
-    independentFooter: Boolean = false,
+    footerStyle: FooterStyle = FooterStyle.ADAPTIVE_ACTIONS,
     content: @Composable (top: Dp, bottom: Dp) -> Unit) {
     val density = LocalDensity.current
     var footerPixels by remember { mutableIntStateOf(0) }
@@ -106,9 +109,11 @@ internal fun PageChrome(title: String, back: () -> Unit, backEnabled: Boolean = 
         val viewport = pageControlSize()
         val short = footer != null && viewport.width >= 480.dp &&
             viewport.height - LocalRootBottom.current.calculateBottomPadding() < 220.dp
+        val separate = footerStyle == FooterStyle.SEPARATE_ACTIONS ||
+            (footer != null && footerStyle == FooterStyle.ADAPTIVE_ACTIONS && hasLiquidActionMaterial())
         val footerContent: @Composable () -> Unit = {
             if (footer != null) {
-                if (independentFooter) footer() else ActionDock(footer)
+                if (separate) footer() else ActionDock(footer)
             }
         }
         RootPane(header = {
@@ -116,7 +121,9 @@ internal fun PageChrome(title: String, back: () -> Unit, backEnabled: Boolean = 
                 val actionWidth = maxWidth * .62f
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) { PageTitle(title, back, backEnabled, action = headerAction) }
-                    val overflow = if (independentFooter) Modifier else Modifier.horizontalScroll(rememberScrollState())
+                    // A short IME viewport must still have space for the focused field. Keep
+                    // the adaptive two-action footer in one scrollable row beside Back.
+                    val overflow = if (footerStyle == FooterStyle.SEPARATE_ACTIONS) Modifier else Modifier.horizontalScroll(rememberScrollState())
                     Box(Modifier.widthIn(max = actionWidth).padding(end = 8.dp).then(overflow)) {
                         footerContent()
                     }
@@ -129,7 +136,7 @@ internal fun PageChrome(title: String, back: () -> Unit, backEnabled: Boolean = 
             }
         }) { top, bottom ->
             val clearance = bottom + if (short || footer == null) 0.dp else with(density) { footerPixels.toDp() }
-            if (short && independentFooter) {
+            if (short && separate) {
                 // Wrapped actions occupy real header rows. A content padding alone still lets
                 // bringIntoView place an input behind those controls in a short window.
                 Box(Modifier.fillMaxSize().padding(top = top)) { content(0.dp, clearance) }
@@ -141,7 +148,7 @@ internal fun PageChrome(title: String, back: () -> Unit, backEnabled: Boolean = 
 @Composable
 private fun ActionDock(actions: @Composable () -> Unit) {
     StackLifeSurface(CapsuleScene.PANEL, Modifier, MaterialTheme.colorScheme.surfaceContainerHigh,
-        elevation = 2.dp, shape = RoundedCornerShape(24.dp)) {
+        elevation = 2.dp, shape = RoundedCornerShape(24.dp), provideContainerUnderlay = true) {
         Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
             CompositionLocalProvider(LocalActionGroup provides true, content = actions)
         }
@@ -151,10 +158,16 @@ private fun ActionDock(actions: @Composable () -> Unit) {
 @Composable
 internal fun EditorPage(title: String, back: () -> Unit, assistantPage: AssistantPage? = null,
     backEnabled: Boolean = true, footer: (@Composable () -> Unit)? = null, headerAction: (@Composable () -> Unit)? = null,
-    independentFooter: Boolean = false,
+    footerStyle: FooterStyle = FooterStyle.ADAPTIVE_ACTIONS, insetScrollViewport: Boolean = false,
     content: @Composable (top: Dp, bottom: Dp) -> Unit) {
     Page(assistantPage) {
-        PageChrome(title, back, backEnabled, footer, headerAction, independentFooter, content)
+        PageChrome(title, back, backEnabled, footer, headerAction, footerStyle) { top, bottom ->
+            // Lazy contentPadding adds scroll range, but leaves fields behind the pinned controls
+            // inside the viewport used by focus, accessibility and scroll-to-node requests.
+            if (insetScrollViewport) {
+                Box(Modifier.fillMaxSize().padding(top = top, bottom = bottom)) { content(0.dp, 0.dp) }
+            } else content(top, bottom)
+        }
     }
 }
 
@@ -249,18 +262,22 @@ internal fun Hint(text: String) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun Actions(content: @Composable () -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { content() }
+internal fun Actions(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { content() }
 }
 
 private val LocalActionGroup = compositionLocalOf { false }
 
 @Composable
-internal fun ControlGroup(modifier: Modifier = Modifier, frosted: Boolean = false, content: @Composable RowScope.() -> Unit) {
+internal fun ControlGroup(modifier: Modifier = Modifier, frosted: Boolean = false, separateActions: Boolean = false, content: @Composable () -> Unit) {
+    if (separateActions && !frosted && hasLiquidActionMaterial()) {
+        Actions(modifier, content)
+        return
+    }
     StackLifeSurface(if (frosted) CapsuleScene.FROST else CapsuleScene.CHROME, modifier, MaterialTheme.colorScheme.surfaceContainerHigh,
         elevation = if (frosted) 0.dp else 1.dp) {
         CompositionLocalProvider(LocalActionGroup provides true) {
-            Row(Modifier.padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, content = content)
+            Row(Modifier.padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) { content() }
         }
     }
 }
@@ -277,13 +294,19 @@ internal fun ActionPill(label: String, onClick: () -> Unit, modifier: Modifier =
         enabled = enabled, role = Role.Button, onClick = onClick)
     val labelBox: @Composable (Modifier) -> Unit = {
         Box(it.clip(CircleShape).indication(interactions, LocalIndication.current)
-            .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 16.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
             Text(label, color = ink, style = MaterialTheme.typography.labelLarge, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
         }
     }
-    if (LocalActionGroup.current) labelBox(if (emphasized) target.background(fill, CircleShape) else target)
-    else StackLifeSurface(CapsuleScene.ACTION, target, fill, elevation = 1.dp,
-        tint = if (emphasized) fill else Color.Unspecified, interactionSource = interactions.takeIf { enabled }) { labelBox(Modifier) }
+    // Nested liquid controls see only the parent's rendered material (not its labels).
+    val inset = LocalParentShell.current && hasLiquidActionMaterial()
+    if (LocalActionGroup.current && !inset) labelBox(if (emphasized) target.background(fill, CircleShape) else target)
+    else StackLifeSurface(if (inset) CapsuleScene.INSET else CapsuleScene.ACTION, target, fill, elevation = 1.dp,
+        tint = when {
+            inset -> fill.copy(alpha = if (emphasized) .48f else .18f)
+            emphasized -> fill
+            else -> Color.Unspecified
+        }, interactionSource = interactions.takeIf { enabled }) { labelBox(Modifier) }
 }
 
 @Composable
@@ -329,9 +352,17 @@ internal fun scheduledRange(start: Long, end: Long): String {
     return "${from.format(shortDateTime)}–${to.format(if (from.toLocalDate() == to.toLocalDate()) shortClock else shortDateTime)}"
 }
 
+@Composable internal fun TaskDefaultsHint(defaults: io.github.nakanomk.stacklife.planner.TaskScheduleDefaults, inactive: Boolean) {
+    if (defaults == io.github.nakanomk.stacklife.planner.neutralDefaults) return
+    Hint(if (inactive) uiText("Unscheduled · reminders inactive","待排，提醒未启用") else uiText("Defaults for first placement","首次安排时使用的默认值"))
+    Hint(defaults.repeat.summary())
+    val rules=defaults.reminders ?: io.github.nakanomk.stacklife.planner.initialReminderPolicy.rules
+    if (rules.isEmpty()) Hint(stringResource(R.string.reminder_no_rules)) else for (r in rules) Hint(io.github.nakanomk.stacklife.reminders.ReminderRuleLabel(r.time))
+}
+
 internal fun scheduleText(s: ScheduleSummary): String = when (val pattern = s.pattern) {
     is SchedulePattern.Once -> scheduledRange(pattern.interval.startMillis,pattern.interval.endMillis)
-    is SchedulePattern.Daily -> {
+    is SchedulePattern.Series -> {
         pattern.segments.mapIndexed { index, segment ->
             val start = java.time.LocalDate.ofEpochDay(segment.fromDay)
             val endDay = listOfNotNull(segment.endDay,pattern.segments.getOrNull(index+1)?.fromDay?.minus(1)).minOrNull()
@@ -339,8 +370,9 @@ internal fun scheduleText(s: ScheduleSummary): String = when (val pattern = s.pa
             val time = java.time.LocalTime.ofSecondOfDay(segment.minute * 60L).format(shortClock)
             val zone = segment.zone ?: uiText("device time zone", "设备时区")
             val duration = if (segment.minutes == 0) uiText("point","单点") else uiText("${segment.minutes} min", "${segment.minutes} 分钟")
-            uiText("Daily $time ($zone), $duration, $range", "每日 $time（$zone），$duration，$range")
-        }.joinToString("\n")
+            val shift = segment.dateShiftDays.takeIf { it != 0 }?.let { uiText(" · shift $it days"," · 平移 $it 天") }.orEmpty()
+            "${segment.rule.summary()} $time ($zone), $duration, $range$shift"
+        }.joinToString("\n").ifEmpty { uiText("Moved occurrences only","仅保留已移动的发生项") }
     }
 }.let { if (s.enabled) it else uiText("Disabled: $it", "已停用：$it") }
 

@@ -17,7 +17,8 @@ data class PlannerChange(val entityId: String, val before: ChangeSnapshot?, val 
 @Serializable enum class TaskIcon { AUTO, TASK, EVENT, PERSON, SCHOOL }
 @Serializable @SerialName("task")
 data class TaskSnapshot(val title: String, val notes: String, val minutes: Int, val owner: Owner,
-    val frameId: String?, val queuePosition: Int?, val icon: TaskIcon = TaskIcon.AUTO) : ChangeSnapshot
+    val frameId: String?, val queuePosition: Int?, val icon: TaskIcon = TaskIcon.AUTO,
+    val scheduleDefaults: TaskScheduleDefaults = TaskScheduleDefaults()) : ChangeSnapshot
 
 @Serializable data class NamedId(val id: String, val title: String)
 @Serializable @SerialName("queue") data class QueueSnapshot(val items: List<NamedId>) : ChangeSnapshot
@@ -25,7 +26,7 @@ data class TaskSnapshot(val title: String, val notes: String, val minutes: Int, 
 @Serializable data class FrameItemSnapshot(val taskId: String, val originalPosition: Int, val title: String,
     val notes: String, val minutes: Int, val startMillis: Long?, val endMillis: Long?, val restorable: Boolean,
     val schedule: ScheduleSummary? = null, val referenceOnly: Boolean = false, val occurrenceDay: Long? = null,
-    val icon: TaskIcon = TaskIcon.AUTO)
+    val icon: TaskIcon = TaskIcon.AUTO, val scheduleDefaults: TaskScheduleDefaults = TaskScheduleDefaults())
 @Serializable data class FrameRestoreAction(val mode: RestoreMode, val policy: RestorePolicy,
     val taskIds: List<String>, val savedQueueFrameId: String?)
 @Serializable @SerialName("frame")
@@ -43,7 +44,8 @@ data class GoalGenerationSnapshot(val frame: Boolean, val order: List<GraphNode>
 @Serializable @SerialName("schedule") data class ScheduleSnapshot(val taskId: String, val title: String,
     val startMillis: Long, val endMillis: Long, val zone: String, val overlaps: List<Overlap>) : ChangeSnapshot
 @Serializable @SerialName("series") data class SeriesSnapshot(val title: String, val schedule: ScheduleSummary,
-    val explicitExceptions: Int) : ChangeSnapshot
+    val explicitExceptions: Int, val first: ExactInterval? = null, val requestedStartMillis: Long? = null,
+    val requestedDurationMillis: Long? = null) : ChangeSnapshot
 @Serializable @SerialName("occurrence") data class OccurrenceSnapshot(val key: OccurrenceKey, val title: String,
     val interval: ExactInterval?, val completed: Boolean, val zone: String) : ChangeSnapshot
 @Serializable @SerialName("reminders") data class ReminderSnapshot(val title: String, val subject: ReminderSubject,

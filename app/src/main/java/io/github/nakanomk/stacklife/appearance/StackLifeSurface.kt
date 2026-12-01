@@ -76,11 +76,18 @@ internal fun rememberGlassEdge(rotation: Int): State<EdgeStroke> {
     } }
 }
 
+// DrawScope.record on the Compose draw node supplies its ContentDrawScope to the block.
+// Use that invocation's node/canvas (including display-list replay), not a previous draw's.
+internal val recordDrawContent: DrawScope.() -> Unit = { (this as ContentDrawScope).drawContent() }
+
 @Stable
 internal class PlannerBackdrop(val layer: GraphicsLayer, private val base: Color, private val below: Backdrop?,
     private val windowFrame: MutableIntState?, val texelSize: Int = 1) : Backdrop {
     override val isCoordinatesDependent = true
     var origin: Offset by mutableStateOf(Offset.Unspecified)
+    val recordContent: DrawScope.() -> Unit = if (texelSize == 1) recordDrawContent else (1f / texelSize).let { factor ->
+        { withTransform({ scale(factor, factor, Offset.Zero) }) { (this as ContentDrawScope).drawContent() } }
+    }
 
     override fun DrawScope.drawBackdrop(density: Density, coordinates: LayoutCoordinates?, layerBlock: (GraphicsLayerScope.() -> Unit)?, downscaleFactor: Float) {
         windowFrame?.intValue // Subscribe this draw, including nested filters, to the donor window's frame.
@@ -161,15 +168,13 @@ internal fun Modifier.plannerBackdrop(source: PlannerBackdrop?, drawInPlace: Boo
 internal fun ContentDrawScope.drawRecordedBackdrop(source: PlannerBackdrop, drawInPlace: Boolean = true) {
     val step = source.texelSize
     if (step == 1) {
-        source.layer.record { this@drawRecordedBackdrop.drawContent() }
+        source.layer.record(block = source.recordContent)
         if (drawInPlace) drawLayer(source.layer)
     } else {
         // Same coordinate contract as Miuix's downscaleFactor. Only the backdrop is sampled at
         // lower resolution; neither card ink nor the visible canvas passes through this texture.
         val reduced = IntSize((size.width.toInt() + step - 1) / step, (size.height.toInt() + step - 1) / step)
-        source.layer.record(size = reduced) {
-            withTransform({ scale(1f / step, 1f / step, Offset.Zero) }) { this@drawRecordedBackdrop.drawContent() }
-        }
+        source.layer.record(size = reduced, block = source.recordContent)
         if (drawInPlace) withTransform({ scale(step.toFloat(), step.toFloat(), Offset.Zero) }) { drawLayer(source.layer) }
     }
 }
@@ -369,6 +374,7 @@ private fun OpticalSurface(scene: CapsuleScene, modifier: Modifier, source: Back
     val shadow = if (inline || frost || inset) Modifier else Modifier.dropShadow(shape,
         remember(dark, course) { Shadow(radius = if (course) 4.dp else 10.dp, color = Color.Black, alpha = if (dark) .20f else .10f) })
     val reader = rememberGlassReader(source)
+    val fixedLens = if (hasLens && source !is UniformPagePaper) remember(source, base, scene) { FixedLensCache() } else null
     val material = Modifier.drawBackdrop(reader.backdrop, shape = { shape }, layerBlock = transform, effects = {
         if (!inline || frost) {
             if (!inline) colorControls(saturation = if (classic) CLASSIC_SATURATION else 1.5f)
@@ -376,7 +382,7 @@ private fun OpticalSurface(scene: CapsuleScene, modifier: Modifier, source: Back
             // A constant paper is invariant; photos, recorded rows and exported
             // shells are not. Keep the normal saturation, tint, shadow and rim.
             if (source is UniformPagePaper) return@drawBackdrop
-            if (hasLens) {
+            if (fixedLens != null) {
                 val depth = when {
                     inset -> minOf(8.dp.toPx(), size.minDimension * .35f)
                     course -> minOf(8.dp.toPx(), size.minDimension * .15f)
@@ -387,7 +393,7 @@ private fun OpticalSurface(scene: CapsuleScene, modifier: Modifier, source: Back
                 if (blurDp > 0.dp) blur(blurDp.toPx())
                 // A timetable tile is a flat pane with a narrow bevel. Its interior samples
                 // the paper at the same position; only the contour normal bends the edges.
-                dockLens(depth, depth, depth = false, dispersion = 0f)
+                dockLens(depth, depth, depth = false, dispersion = 0f, cache = fixedLens)
             } else if (blurDp > 0.dp) blur(blurDp.toPx())
         }
     }, onDrawSurface = {

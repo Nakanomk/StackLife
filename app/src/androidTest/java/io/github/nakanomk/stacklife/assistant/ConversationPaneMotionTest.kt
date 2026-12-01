@@ -1,16 +1,25 @@
 package io.github.nakanomk.stacklife.assistant
 
 import android.view.KeyEvent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.nakanomk.stacklife.StackLifeApp
+import io.github.nakanomk.stacklife.StackLifeTheme
 import io.github.nakanomk.stacklife.WorkspaceViewModel
 import io.github.nakanomk.stacklife.acceptance.WorkspaceFixture
 import io.github.nakanomk.stacklife.acceptance.exerciseSheetAnchors
+import io.github.nakanomk.stacklife.appearance.PlannerModalBottomSheet
+import io.github.nakanomk.stacklife.appearance.PlannerPopupHost
+import io.github.nakanomk.stacklife.planner.Appearance
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -29,7 +38,14 @@ class ConversationPaneMotionTest {
         val history = store.db.conversationHistory()
         val images = AttachmentStore(InstrumentationRegistry.getInstrumentation().targetContext, { history.attachmentIds().toSet() },
             "transcript-${java.util.UUID.randomUUID()}")
-        ui.setContent { ChatMessages(rows.value, images, androidx.compose.ui.Modifier, "transcript", live = true) }
+        ui.setContent { StackLifeTheme(Appearance()) {
+            PlannerPopupHost {
+                Box(Modifier.fillMaxSize().background(Color.DarkGray))
+                PlannerModalBottomSheet(onDismissRequest = {}) {
+                    ChatMessages(rows.value, images, Modifier.fillMaxSize(), "transcript", live = true)
+                }
+            }
+        } }
         fun awaitText(s: String): SemanticsNodeInteraction {
             ui.waitUntil(5_000) { ui.onAllNodesWithText(s).fetchSemanticsNodes().isNotEmpty() }
             return ui.onNodeWithText(s)

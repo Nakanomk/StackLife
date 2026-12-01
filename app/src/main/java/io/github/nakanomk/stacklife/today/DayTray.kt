@@ -216,7 +216,8 @@ private fun QueueTray(
     val motion = LocalMotionEnabled.current
     val underHeader by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 } }
     val interaction = remember { MutableInteractionSource() }
-    StackLifeSurface(if (floating) CapsuleScene.TRAY else CapsuleScene.FROST, modifier, solid, shape = shape) {
+    StackLifeSurface(if (floating) CapsuleScene.TRAY else CapsuleScene.FROST, modifier, solid, shape = shape,
+        provideContainerUnderlay = true) {
         val edgeSource = rememberPlannerBackdrop(progress > 0f && underHeader)
         // Own the panel's blank space as well as the rows. Sibling event cards underneath
         // must never receive its taps. Child scroll, click and drag handlers remain in charge.

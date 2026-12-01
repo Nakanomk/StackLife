@@ -7,6 +7,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -46,6 +47,8 @@ internal fun SettingsScreen(settings: PolicyView, actions: WorkspaceViewModel, o
     onAbout: () -> Unit, onUpdates: (() -> Unit)?, onBackup: (() -> Unit)?, assistantPreference: @Composable () -> Unit,
     onFeature: (Destination) -> Unit, onSchedule: (SlotEditorKey) -> Unit) {
     val action = rememberSubmission(actions)
+    var widgetsOpen by rememberSaveable { mutableStateOf(false) }
+    if (widgetsOpen) io.github.nakanomk.stacklife.widget.DesktopWidgetsDialog { widgetsOpen = false }
     EditorPage(stringResource(R.string.ui_settings), onBack, AssistantPage.Settings) { top, bottom ->
             LazyColumn(contentPadding = dockListPadding(top, bottom), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 item { SettingsGroup(stringResource(R.string.agenda_daily_routine)) {
@@ -68,6 +71,8 @@ internal fun SettingsScreen(settings: PolicyView, actions: WorkspaceViewModel, o
                 } }
                 item { SettingsGroup(stringResource(R.string.pref_general)) {
                     LanguagePreference()
+                    HorizontalDivider(Modifier.padding(start = 32.dp))
+                    PreferenceRow(stringResource(R.string.widget_desktop), leadingIcon = R.drawable.ic_apps) { widgetsOpen = true }
                     HorizontalDivider(Modifier.padding(start = 32.dp))
                     PreferenceRow(stringResource(R.string.about_title), modifier = Modifier.routeOrigin("about").testTag("settings-about"),
                         leadingIcon = R.drawable.ic_info, onClick = onAbout)

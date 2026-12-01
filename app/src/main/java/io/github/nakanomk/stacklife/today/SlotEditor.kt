@@ -37,6 +37,9 @@ import io.github.nakanomk.stacklife.reminders.ReminderRuleFields
 import io.github.nakanomk.stacklife.workspace.*
 import java.time.*
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import io.github.nakanomk.stacklife.i18n.uiText
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -68,7 +71,7 @@ internal fun SlotEditor(entry: SlotEditorKey, model: WorkspaceViewModel, onBack:
             val state by model.workspace.collectAsStateWithLifecycle()
             ReadPanel(state) { workspace ->
                 val task = remember(entry) { workspace.queue.find { it.id == entry.id } }
-                if (task != null) ScheduleForm(entry, summary, null, task.notes, model, onBack, onSaved)
+                if (task != null) ScheduleForm(entry, summary, null, task.notes, model, onBack, onSaved, defaults = task.scheduleDefaults)
                 else MissingDetail(entry.title, stringResource(R.string.slot_missing), onBack)
             }
         }
@@ -78,13 +81,17 @@ internal fun SlotEditor(entry: SlotEditorKey, model: WorkspaceViewModel, onBack:
 @Composable
 private fun ScheduleForm(entry: SlotEditorKey, summary: ScheduleSummary?, item: AgendaOccurrence?, originalNotes: String,
     model: WorkspaceViewModel, onBack: () -> Unit, onSaved: (OccurrenceKey.Schedule?, Instant?) -> Unit,
-    countdownOccurrence: AgendaOccurrence? = null) {
+    countdownOccurrence: AgendaOccurrence? = null, defaults: TaskScheduleDefaults = neutralDefaults) {
     val pattern = summary?.pattern
-    val daily = pattern as? SchedulePattern.Daily
+    val daily = pattern as? SchedulePattern.Series
     val originalDay = entry.occurrence?.originalDay
-    val segment = daily?.let { it.segmentFor(originalDay ?: entry.dateEpochDay) ?: it.segments.last() }
     var scope by rememberSaveable { mutableStateOf(if (originalDay == null) EditScope.ALL else EditScope.THIS) }
-    var repeating by rememberSaveable { mutableStateOf(daily != null || entry.role != null) }
+    val segment = daily?.let { if (scope == EditScope.ALL) it.segments.firstOrNull() else it.segmentFor(originalDay ?: entry.dateEpochDay) }
+    val initialRule = segment?.rule ?: if (entry.role != null) RepeatRule(RepeatUnit.DAILY) else if (summary == null) defaults.repeat else null
+    var ruleJson by rememberSaveable(scope) { mutableStateOf(initialRule?.let { Json.encodeToString(it) }) }
+    val rule = remember(ruleJson) { ruleJson?.let { Json.decodeFromString<RepeatRule>(it) } }
+    val repeating = rule != null || daily != null
+    val placing = summary == null && entry.role == null
     val exact = !repeating || scope == EditScope.THIS
     val existing = item?.let { ExactInterval(it.startMillis, it.endMillis) } ?: (pattern as? SchedulePattern.Once)?.interval
     val deviceZone = remember(entry.zoneId) { ZoneId.of(entry.zoneId) }
@@ -97,7 +104,7 @@ private fun ScheduleForm(entry: SlotEditorKey, summary: ScheduleSummary?, item: 
                 scope == EditScope.FOLLOWING -> requireNotNull(originalDay)
                 summary?.enabled == false -> entry.dateEpochDay
                 else -> daily!!.segments.first().fromDay
-            }).atTime(LocalTime.ofSecondOfDay(segment.minute * 60L))
+            } + if (summary?.enabled != false) segment.dateShiftDays else 0).atTime(LocalTime.ofSecondOfDay(segment.minute * 60L))
             existing != null -> Instant.ofEpochMilli(existing.startMillis).atZone(zone).toLocalDateTime()
             else -> LocalDate.ofEpochDay(entry.dateEpochDay).atTime(if (entry.role == RoutineKind.WAKE) 7 else if (entry.role == RoutineKind.SLEEP) 23 else 9, 0)
         }
@@ -107,7 +114,7 @@ private fun ScheduleForm(entry: SlotEditorKey, summary: ScheduleSummary?, item: 
     val initialMinutes = if (!exact && segment != null) segment.minutes else entry.minutes
     var minutes by rememberSaveable(scope) { mutableIntStateOf(initialMinutes) }
     var durationChanged by rememberSaveable(scope) { mutableStateOf(false) }
-    var endDay by rememberSaveable(scope) { mutableStateOf(segment?.endDay) }
+    val endDay = (rule?.end as? RepeatEnd.Until)?.inclusiveDay ?: segment?.endDay
     var chooseStart by rememberSaveable { mutableStateOf(false) }; var chooseEnd by rememberSaveable { mutableStateOf(false) }
     val date = LocalDate.ofEpochDay(epochDay)
     val time = LocalTime.ofSecondOfDay(minute * 60L)
@@ -117,28 +124,36 @@ private fun ScheduleForm(entry: SlotEditorKey, summary: ScheduleSummary?, item: 
     val offset = offsets.find { it.id == offsetId } ?: offsets.firstOrNull()
     val missingZone = !exact && entry.role == null && zoneId == null
     val outsideWheel = existing != null && existing.endMillis - existing.startMillis > Int.MAX_VALUE * MINUTE_MS && !durationChanged
-    val segmentDraft = if (!exact && !missingZone && !outsideWheel && (endDay == null || endDay!! >= epochDay)) DailySegment(epochDay, minute, zoneId, minutes, endDay) else null
     val duration = if (exact && !durationChanged && existing != null) existing.endMillis - existing.startMillis else minutes * MINUTE_MS
-    val seriesDate = if (scope == EditScope.THIS) originalDay else (originalDay ?: epochDay).coerceIn(epochDay, maxOf(epochDay, endDay ?: Long.MAX_VALUE))
-    val actual = if (exact) offset?.let { local.toInstant(it).toEpochMilli() }?.let { ExactInterval(it, it + duration) }
-        else segmentDraft?.intervalOn(seriesDate ?: epochDay, deviceZone)
     val key = OccurrenceKey.Schedule(entry.id, originalDay)
+    val retiming = daily != null && summary?.enabled == true && originalDay != null && scope != EditScope.THIS && rule == initialRule && segment != null
+    val delta = Math.toIntExact(epochDay - initial.toLocalDate().toEpochDay())
+    val segmentDraft = if (exact || missingZone || outsideWheel || rule == null) null else when {
+        retiming -> segment!!.copy(minute=minute,zone=zoneId,minutes=minutes,dateShiftDays=Math.addExact(segment.dateShiftDays,delta))
+        !rule.matchesAnchor(date) -> null
+        else -> SeriesSegment(epochDay,minute,zoneId,minutes,rule=rule)
+    }
+    val seriesDate = when { !repeating -> null; retiming || scope == EditScope.THIS -> originalDay; else -> epochDay }
+    val requested = offset?.let { local.toInstant(it).toEpochMilli() }
+    val actual = if (exact) requested?.let { ExactInterval(it,Math.addExact(it,duration)) }
+        else segmentDraft?.intervalOn(seriesDate ?: epochDay,deviceZone)
     val command = when {
-        !exact && segmentDraft == null -> null
+        placing && requested != null && !missingZone -> PlannerCommand.PlaceTask(entry.id,requested,zone.id,duration,
+            defaultsOverride=defaults.copy(repeat=rule),expectedRevision=entry.revision)
+        placing -> null
         exact && actual == null -> null
-        scope == EditScope.THIS -> PlannerCommand.SetOccurrenceOverride(key, scope, interval = actual, expectedRevision = entry.revision)
-        daily != null && originalDay != null && summary?.enabled == true && segmentDraft != null -> PlannerCommand.SetOccurrenceOverride(
-            key, scope, segment = segmentDraft, expectedRevision = entry.revision)
-        segmentDraft != null -> PlannerCommand.SetSchedule(entry.id, SchedulePattern.Daily(listOf(segmentDraft)), expectedRevision = entry.revision)
-        actual != null -> PlannerCommand.SetSchedule(entry.id, SchedulePattern.Once(actual), expectedRevision = entry.revision)
+        scope == EditScope.THIS -> PlannerCommand.SetOccurrenceOverride(key,scope,OccurrenceEdit.MoveThis(requireNotNull(actual)),entry.revision)
+        !exact && segmentDraft == null -> null
+        daily != null && originalDay != null && summary.enabled && rule != null -> PlannerCommand.SetOccurrenceOverride(key,scope,
+            if (retiming) OccurrenceEdit.Retime(minute,zoneId,minutes,delta) else OccurrenceEdit.ReplaceRule(epochDay,rule,minute,zoneId,minutes),entry.revision)
+        segmentDraft != null -> PlannerCommand.SetSchedule(entry.id,SchedulePattern.Series(listOf(segmentDraft)),expectedRevision=entry.revision)
+        actual != null -> PlannerCommand.SetSchedule(entry.id,SchedulePattern.Once(actual),expectedRevision=entry.revision)
         else -> null
     }
     val changed = when {
         summary?.enabled != true -> true
         exact -> (scope != EditScope.THIS && pattern !is SchedulePattern.Once) || actual != existing
-        segmentDraft == null || segment == null -> true
-        else -> segmentDraft.minute != segment.minute || segmentDraft.zone != segment.zone || segmentDraft.minutes != segment.minutes ||
-            segmentDraft.endDay != segment.endDay || scope == EditScope.ALL && segmentDraft.fromDay != daily?.segments?.first()?.fromDay
+        else -> segment == null || segment.minute != minute || segment.minutes != minutes || segment.zone != zoneId || delta != 0 || rule != initialRule
     }
     val subject = if (exact) ReminderSubject.Occurrence(OccurrenceKey.Schedule(entry.id, if (scope == EditScope.THIS) originalDay else null))
         else ReminderSubject.Schedule(entry.id)
@@ -152,8 +167,16 @@ private fun ScheduleForm(entry: SlotEditorKey, summary: ScheduleSummary?, item: 
     var receiptDay by rememberSaveable { mutableStateOf<Long?>(null) }
     var receiptStart by rememberSaveable { mutableStateOf<Long?>(null) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
+    val lookup = rememberCoroutineScope()
     val submission = rememberSubmission(model, onError = { error = it }) { result ->
-        if (result == SaveOutcome.APPLIED) { note.release(); onSaved(receiptStart?.let { OccurrenceKey.Schedule(entry.id, receiptDay) }, receiptStart?.let(Instant::ofEpochMilli)) }
+        if (result == SaveOutcome.APPLIED) { note.release()
+            if (receiptStart == null) onSaved(null,null) else lookup.launch {
+                val saved = OccurrenceKey.Schedule(entry.id,receiptDay)
+                val view = model.read<OccurrenceView>(PlannerQuery.Occurrence(saved,deviceZone)).first()
+                val row = (view as? ReadState.Loaded)?.value?.occurrence
+                onSaved(saved.takeIf { row != null },row?.startMillis?.let(Instant::ofEpochMilli))
+            }
+        }
         else if (result == SaveOutcome.INTERRUPTED) abandon()
     }
     val editable = !submission.busy
@@ -167,7 +190,7 @@ private fun ScheduleForm(entry: SlotEditorKey, summary: ScheduleSummary?, item: 
             Text(entry.title, style = MaterialTheme.typography.titleMedium)
             countdownOccurrence?.let { AddOccurrenceCountdown(it.title, it.startMillis, deviceZone, editable && !note.opening) }
             if (item != null && (!repeating || originalDay != null)) {
-                val label = stringResource(if (item.daily) R.string.slot_this_completed else R.string.today_done)
+                val label = stringResource(if (item.repeating) R.string.slot_this_completed else R.string.today_done)
                 Row(Modifier.fillMaxWidth().toggleable(completed, editable, Role.Checkbox) { completed = it }.heightIn(min = 48.dp),
                     verticalAlignment = Alignment.CenterVertically) { Checkbox(completed, null); Text(label) }
             }
@@ -175,13 +198,19 @@ private fun ScheduleForm(entry: SlotEditorKey, summary: ScheduleSummary?, item: 
                 EditScope.THIS -> R.string.slot_this; EditScope.FOLLOWING -> R.string.slot_following; EditScope.ALL -> R.string.slot_all
             }) }, Modifier.testTag("slot:scope")) { if (editable) scope = it }
             else if (daily == null && entry.role == null) Choice(stringResource(R.string.slot_repeat), listOf(false, true), repeating,
-                { stringResource(if (it) R.string.slot_daily else R.string.slot_once) }, Modifier.testTag("slot:repeat")) { if (editable) repeating = it }
+                { if (it && rule != null && rule != RepeatRule(RepeatUnit.DAILY)) rule.summary() else stringResource(if (it) R.string.slot_daily else R.string.slot_once) }, Modifier.testTag("slot:repeat"),enabled=editable) {
+                    ruleJson=if (it) Json.encodeToString(RepeatRule(RepeatUnit.DAILY)) else null }
+            if (!exact && entry.role == null) {
+                var expand by rememberSaveable { mutableStateOf(false) }
+                PreferenceRow(uiText("Edit repeat rule","编辑重复规则"),rule.summary(),enabled=editable) { expand=!expand }
+                if (expand) RepeatFields(rule,editable,allowOnce=daily == null) { ruleJson=it?.let { r -> Json.encodeToString(r) } }
+            }
             if (exact) Text(stringResource(R.string.today_zone, zone.id), style = MaterialTheme.typography.bodySmall)
             else ScheduleZoneField(zoneId, entry.role != null, editable) { zoneId = it }
             PreferenceRow(stringResource(R.string.today_start_date, date), modifier = Modifier.testTag("slot:date"),
-                enabled = editable && scope != EditScope.FOLLOWING) { chooseStart = true }
+                enabled = editable) { chooseStart = true }
             ClockWheelField(time, editable, Modifier.testTag("slot:time")) { minute = it.hour * 60 + it.minute }
-            if (exact && offsets.size > 1) {
+            if ((exact || placing) && offsets.size > 1) {
                 SectionTitle(stringResource(R.string.today_choose_repeated_offset))
                 Column(Modifier.selectableGroup()) { for (o in offsets) Row(Modifier.fillMaxWidth()
                     .selectable(o == offset, editable, Role.RadioButton) { offsetId = o.id }.heightIn(min = 48.dp),
@@ -197,18 +226,18 @@ private fun ScheduleForm(entry: SlotEditorKey, summary: ScheduleSummary?, item: 
                 minutes = it; durationChanged = true
             }
             if (outsideWheel && existing != null) Hint(elapsedLabel(existing.endMillis - existing.startMillis))
-            if (!exact) {
+            if (!exact && rule?.end !is RepeatEnd.Count) {
                 PreferenceRow(stringResource(R.string.slot_end_date), endDay?.let { LocalDate.ofEpochDay(it).toString() } ?: stringResource(R.string.slot_unbounded),
                     Modifier.testTag("slot:until"), editable) { chooseEnd = true }
-                if (endDay != null) TextButton(onClick = { endDay = null }, enabled = editable) { Text(stringResource(R.string.slot_unbounded)) }
+                if (rule?.end is RepeatEnd.Until) TextButton(onClick = { ruleJson = Json.encodeToString(rule.copy(end=RepeatEnd.Never)) }, enabled = editable) { Text(stringResource(R.string.slot_unbounded)) }
             }
             if (segmentDraft != null && actual == null) Hint(stringResource(R.string.today_skipped_day))
             if (actual != null && !actual.point) Text(stringResource(R.string.today_end_time, endFormat.format(Instant.ofEpochMilli(actual.endMillis).atZone(zone))))
             val validation = when {
                 missingZone -> stringResource(R.string.slot_pick_zone)
                 !exact && outsideWheel -> stringResource(R.string.slot_choose_shorter)
-                !exact && segmentDraft == null -> stringResource(R.string.slot_last_invalid)
-                exact && offset == null -> stringResource(R.string.today_skipped_time)
+                !exact && segmentDraft == null -> uiText("Start date must match the weekday, monthly position and end date.","首日须符合所选星期、月序位及截止日期。")
+                (exact || placing) && offset == null -> stringResource(R.string.today_skipped_time)
                 else -> null
             }
             if (entry.role == null) {
@@ -221,17 +250,18 @@ private fun ScheduleForm(entry: SlotEditorKey, summary: ScheduleSummary?, item: 
                 val rules by remember(model, subject) { model.read<ReminderView>(PlannerQuery.Reminders(subject)) }
                     .collectAsStateWithLifecycle(initialValue = ReadState.Loading)
                 ReadPanel(rules) { view ->
-                    var policyJson by rememberSaveable { mutableStateOf(Json.encodeToString(view.policy)) }
+                    val initialPolicy = if (placing && subject is ReminderSubject.Schedule) ReminderPolicy(false,defaults.reminders ?: initialReminderPolicy.rules) else view.policy
+                    var policyJson by rememberSaveable { mutableStateOf(Json.encodeToString(initialPolicy)) }
                     val policy = remember(policyJson) { Json.decodeFromString<ReminderPolicy>(policyJson) }
                     if (!exact) Hint(stringResource(R.string.slot_shared_reminders))
-                    ReminderRuleFields(subject, policy) { if (editable) policyJson = Json.encodeToString(it) }
+                    ReminderRuleFields(policy,subject is ReminderSubject.Occurrence,subject is ReminderSubject.Occurrence,editable) { if (editable) policyJson = Json.encodeToString(it) }
                     if (policy.inherit && subject is ReminderSubject.Occurrence) {
                         val parent by remember(model, subject) { model.read<ReminderView>(PlannerQuery.Reminders(ReminderSubject.Schedule(entry.id))) }
                             .collectAsStateWithLifecycle(initialValue = ReadState.Loading)
-                        ReadPanel(parent) { base -> for (rule in base.effective) Text(ReminderRuleLabel(rule.time), style = MaterialTheme.typography.bodyMedium) }
+                        ReadPanel(parent) { base -> for (rule in if (placing) defaults.reminders ?: initialReminderPolicy.rules else base.effective) Text(ReminderRuleLabel(rule.time), style = MaterialTheme.typography.bodyMedium) }
                     }
                     val notesChanged = notesEnabled && note.source != null && note.source != originalNotes
-                    val ruleChanged = policy != view.policy
+                    val ruleChanged = policy != initialPolicy
                     val changes = remember(command, changed, completion, notesChanged, note.source, ruleChanged, policy) {
                         buildList {
                             if (completion?.completed == false) add(completion)
@@ -266,5 +296,5 @@ private fun ScheduleForm(entry: SlotEditorKey, summary: ScheduleSummary?, item: 
         }
     }
     if (chooseStart) DateWheelDialog(date, { epochDay = it.toEpochDay(); chooseStart = false }, { chooseStart = false })
-    if (chooseEnd) DateWheelDialog(LocalDate.ofEpochDay(endDay ?: epochDay), { endDay = it.toEpochDay(); chooseEnd = false }, { chooseEnd = false })
+    if (chooseEnd) DateWheelDialog(LocalDate.ofEpochDay(endDay ?: epochDay), { ruleJson=Json.encodeToString((rule ?: RepeatRule(RepeatUnit.DAILY)).copy(end=RepeatEnd.Until(it.toEpochDay()))); chooseEnd = false }, { chooseEnd = false })
 }

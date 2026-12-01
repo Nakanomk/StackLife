@@ -49,6 +49,14 @@ internal fun glassUnavailableReason(appearance: Appearance): String? {
     }
 }
 
+/** An action may use optics only when this composition has a donor in its own material context. */
+@Composable
+internal fun hasLiquidActionMaterial(): Boolean {
+    val appearance = LocalAppearance.current
+    return LocalCapsuleBackdrop.current != null && LocalPlannerGlassAllowed.current &&
+        appearance.glass && !appearance.frostedGlass && glassUnavailableReason(appearance) == null
+}
+
 // The pre-36 high-contrast-text switch has a Settings URI but no public manager listener.
 private const val HIGH_CONTRAST_TEXT = "high_text_contrast_enabled"
 

@@ -24,7 +24,7 @@ internal fun PlannerDatabase.writeReplacement(selected:Set<BackupPart>,outgoing:
     if(taskWrites.isNotEmpty()) backup.putTasks(taskWrites.map { it.row() })
     for(id in taskDeletes) backup.deleteTask(id)
     if(BackupPart.STACK in selected) planner.insertItems(incoming.filterIsInstance<BItem>().map { i ->
-        FrameItemRow(i.frameId,i.position,i.taskId,i.title,i.notes,i.minutes,i.saved?.let { snapshotJson.encodeToString(it) },i.referenceOnly,i.occurrenceDay,i.ownedTaskId,i.icon)
+        FrameItemRow(i.frameId,i.position,i.taskId,i.title,i.notes,i.minutes,i.saved?.let { snapshotJson.encodeToString(it) },i.referenceOnly,i.occurrenceDay,i.ownedTaskId,i.icon,i.scheduleDefaults.stored())
     })
     if(BackupPart.TODAY in selected) {
         for(s in incoming.filterIsInstance<BSchedule>()) schedules.write(ScheduleRow(s.id,s.taskId,s.once?.startMillis,s.once?.endMillis,s.enabled,s.role,revision))
@@ -54,7 +54,7 @@ internal fun PlannerDatabase.writeReplacement(selected:Set<BackupPart>,outgoing:
         backup.clearHistory(); backup.putThreads(incoming.filterIsInstance<BThread>().map { ConversationRow(it.id,it.scope,it.title,it.updatedAt,it.lastMessage,it.scopeKey) })
         backup.putMessages(incoming.filterIsInstance<BMessage>().map { m ->
             // ChatEvent is an inert rendering snapshot, not a Planner proposal or executable tool request.
-            ConversationMessageRow(m.id,m.thread,m.role,m.text,if(m.event==null) 0 else 1,m.event?.let { Json.encodeToString(it) })
+            ConversationMessageRow(m.id,m.thread,m.role,m.text,if(m.event==null) 0 else 2,m.event?.let { historyJson.encodeToString(it) })
         })
         backup.putImages(incoming.filterIsInstance<BImage>().map { ConversationImageRow(it.id,it.message,it.ordinal,it.mime,it.width,it.height,it.bytes) })
         backup.putDocuments(incoming.filterIsInstance<BDocument>().map { ConversationDocumentRow(it.id,it.message,it.ordinal,it.mime,it.name,it.bytes) })

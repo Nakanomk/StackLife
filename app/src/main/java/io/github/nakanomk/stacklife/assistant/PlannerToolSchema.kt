@@ -73,8 +73,18 @@ private val taskFields = arrayOf("title" to text, "notes?" to text, "minutes?" t
 private val editFields = arrayOf("title?" to text, "notes?" to text, "minutes?" to minutes)
 private val daily = arrayOf("fromDate" to text, "minuteOfDay" to positiveRange(0, 1439), "zone?" to text,
     "durationMinutes" to minutes, "throughDate?" to text)
-private val pattern = variants(variant("once", "start" to text, "durationMinutes" to minutes),
-    variant("daily", *daily), variant("clear"))
+private val repeatRule = Record("unit" to choices("DAILY","WEEKLY","MONTHLY","YEARLY"), "every?" to positiveRange(1,99),
+    "weekdayMask?" to positiveRange(0,127), "monthOrdinal?" to integer, "end?" to variants(variant("never"),
+        variant("count","total" to positiveRange(1,730)),variant("until","date" to text)))
+private val defaults = Record("repeat?" to repeatRule, "reminders?" to Items(Record("ruleId" to text,"leadMinutes" to minutes),min=0))
+private val once = variant("once", "start" to text, "durationMinutes" to minutes)
+private val clear = variant("clear")
+private val seriesPattern = variant("repeating", "fromDate" to text, "minuteOfDay" to positiveRange(0,1439), "zone?" to text, "durationMinutes" to minutes, "rule" to repeatRule)
+private val pattern = variants(once,variant("daily",*daily),seriesPattern,clear)
+private val retime = variant("retime","minuteOfDay" to positiveRange(0,1439),"zone?" to text,"durationMinutes" to minutes,"deltaDays?" to integer)
+private val occurrenceEdit = Variants(listOf("THIS","FOLLOWING","ALL").associateWith { scope -> Record(
+    "kind" to choices("set_occurrence_override"),"occurrenceId" to text,"scope" to choices(scope),
+    "pattern" to if (scope == "THIS") variants(once,clear) else variants(retime,variant("daily",*daily),seriesPattern,clear)) },"scope")
 private val subject = variants(variant("schedule", "scheduleId" to text), variant("occurrence", "occurrenceId" to text), variant("course_default"))
 private val rule = variants(variant("before", "ruleId" to text, "leadMinutes" to minutes), variant("at", "ruleId" to text, "instant" to text))
 private val graphEdits = variants(
@@ -120,7 +130,7 @@ private val commands = variants(
     variant("countdown_edit", "countdownId" to text, "title?" to text, "date?" to text, "mode?" to countMode, "maskOpacity?" to opacity, "removeBackground?" to boolean),
     variant("countdown_pin", "countdownId" to text, "pinned" to boolean), variant("countdown_remove", "countdownId" to text),
     variant("countdown_order", "pinned" to boolean, "countdownIds" to Items(text)),
-    variant("task_add", *taskFields), variant("task_edit", "taskId" to text, *editFields),
+    variant("task_add", *taskFields, "scheduleDefaults?" to defaults), variant("task_edit", "taskId" to text, *editFields,"scheduleDefaults?" to defaults),
     variant("task_finish", "taskId" to text), variant("task_remove", "taskId" to text), variant("queue_order", "taskIds" to Items(text)),
     variant("frame_create", "reason" to text, "tasks" to Items(Record(*taskFields)), "ref?" to text),
     variant("frame_push", "reason?" to text, "taskIds" to Items(text), "ref?" to text),
@@ -130,7 +140,7 @@ private val commands = variants(
     variant("graph_remove", "graphId" to text), variant("graph_frame", "graphId" to text, "goalId" to text, "reason?" to text, "ref?" to text, "taskRefs?" to TaskRefs),
     variant("graph_queue", "graphId" to text, "goalId" to text),
     variant("set_schedule", "scheduleId" to text, "pattern" to pattern, "enabled?" to boolean),
-    variant("set_occurrence_override", "occurrenceId" to text, "scope" to choices("THIS","FOLLOWING","ALL"), "pattern" to pattern),
+    "set_occurrence_override" to occurrenceEdit,
     variant("set_occurrence_completion", "occurrenceId" to text, "completed" to boolean),
     variant("set_reminders", "subject" to subject, "inherit" to boolean, "rules" to Items(rule, min = 0)),
     variant("course_import", "draftId" to text), variant("term_remove", "termId" to text, "source?" to text),

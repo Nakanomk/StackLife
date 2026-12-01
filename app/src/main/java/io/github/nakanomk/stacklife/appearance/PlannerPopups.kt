@@ -138,7 +138,7 @@ private fun PopupPanel(shape: RoundedCornerShape, modifier: Modifier = Modifier,
     // inner chrome: read the public host's screen-aligned plane, not that capsule.
     CompositionLocalProvider(LocalCapsuleBackdrop provides plane, LocalParentShell provides false) {
         StackLifeSurface(CapsuleScene.PANEL, modifier, MaterialTheme.colorScheme.surfaceContainerHigh, 4.dp, shape,
-            materialBounds = materialBounds, preferFrosted = preferFrosted, content = content)
+            materialBounds = materialBounds, preferFrosted = preferFrosted, provideContainerUnderlay = true, content = content)
     }
 }
 

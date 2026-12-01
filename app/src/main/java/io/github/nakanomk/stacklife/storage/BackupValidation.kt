@@ -13,7 +13,7 @@ private val civil = LocalDate.of(1,1,1).toEpochDay()..LocalDate.of(9999,12,31).t
 private fun validId(id:String) = require(id.isNotBlank() && id.length<=512 && id.none(Char::isISOControl)) { "Invalid record identity" }
 private val routineIds=RoutineKind.entries.mapTo(hashSetOf()) { it.scheduleId }
 private fun dense(values:List<Int>) = require(values.sorted().withIndex().all { it.index==it.value }) { "Invalid or duplicate position" }
-private fun validInterval(i:ExactInterval) {
+internal fun validInterval(i:ExactInterval) {
     // Civil extremes depend on the device zone; permit either UTC offset at those endpoints.
     require(i.startMillis >= (civil.first-1)*86_400_000L && i.endMillis < (civil.last+2)*86_400_000L && i.endMillis>=i.startMillis) { "Invalid interval" }
 }
@@ -25,7 +25,7 @@ private fun validKey(k:OccurrenceKey) { when(k) {
 } }
 internal class BackupSchedules(records:List<BackupRecord>) {
     val roots=records.filterIsInstance<BSchedule>().associateBy { it.id }
-    val segments=records.filterIsInstance<BSegment>().groupBy({it.scheduleId},{it.value}).mapValues { (_,s) -> SchedulePattern.Daily(s.sortedBy { it.fromDay }) }
+    val segments=records.filterIsInstance<BSegment>().groupBy({it.scheduleId},{it.value}).mapValues { (_,s) -> SchedulePattern.Series(s.sortedBy { it.fromDay }) }
     val exceptions=records.filterIsInstance<BException>().associateBy { it.scheduleId to it.originalDay }
     private val zone=ZoneId.systemDefault()
     fun interval(link:GraphLink.Occurrence,owner:Owner?):ExactInterval? {
@@ -61,8 +61,8 @@ internal fun validateBackup(parts:Set<BackupPart>,records:List<BackupRecord>) {
             require(if(i.referenceOnly) i.ownedTaskId==null else i.ownedTaskId==i.taskId && owned.add(i.taskId) && i.occurrenceDay==null)
             require(i.referenceOnly || i.taskId !in routineIds)
             i.occurrenceDay?.let { require(it in civil && i.saved?.occurrenceInterval!=null) }
-            i.saved?.let { s -> require(s.payloadVersion==1 && s.schedule.id==i.taskId); s.occurrenceInterval?.let(::validInterval)
-                when(val p=s.schedule.pattern) { is SchedulePattern.Once -> validInterval(p.interval); is SchedulePattern.Daily -> require(p.segments.isNotEmpty()) }
+            i.saved?.let { s -> require(s.payloadVersion==2 && s.schedule.id==i.taskId); s.occurrenceInterval?.let(::validInterval)
+                when(val p=s.schedule.pattern) { is SchedulePattern.Once -> validInterval(p.interval); is SchedulePattern.Series -> require(p.segments.all { it.validFor(s.schedule.role) }) }
             }
         }
     }
@@ -76,9 +76,9 @@ internal fun validateBackup(parts:Set<BackupPart>,records:List<BackupRecord>) {
         require(if(s.role==null) s.taskId==s.id && s.sourceOwner!=null && s.sourceOwner!=Owner.REMOVED && s.id !in routineIds
             else s.role.scheduleId==s.id && s.taskId==null && s.sourceOwner==null && s.once==null)
         if(s.sourceOwner!=null && s.sourceOwner.authority() in parts) require(tasks[s.taskId]?.owner==s.sourceOwner) { "Schedule source identity is absent or contradictory" }
-        if(s.once==null) require(s.id in schedules.segments) else { require(s.id !in schedules.segments); validInterval(s.once) }
+        if(s.once==null) require(s.id in schedules.segments || schedules.exceptions.values.any { it.scheduleId==s.id && it.moved!=null } || !s.enabled) else { require(s.id !in schedules.segments); validInterval(s.once) }
     }
-    for((id,p) in schedules.segments) { val root=schedules.roots.getValue(id); require(root.role!=null || p.segments.all { it.zone!=null }) }
+    for((id,p) in schedules.segments) { val root=schedules.roots.getValue(id); require(p.segments.all { it.validFor(root.role) }) }
     for(e in schedules.exceptions.values) { require(schedules.roots.getValue(e.scheduleId).once==null && e.originalDay in civil); e.moved?.let(::validInterval) }
     val terms=records.filterIsInstance<BTerm>().associateBy { it.id to it.source }
     val specs=mutableMapOf<String,TermSpec>()
@@ -97,7 +97,7 @@ internal fun validateBackup(parts:Set<BackupPart>,records:List<BackupRecord>) {
         require(group.map { it.rule.time }.distinct().size==group.size)
         val start=when(subject) {
             ReminderSubject.CourseDefault -> civil.first*86_400_000L
-            is ReminderSubject.Schedule -> schedules.roots[subject.id]?.once?.startMillis ?: schedules.segments[subject.id]?.segments?.first()?.fromDay?.times(86_400_000L)
+            is ReminderSubject.Schedule -> schedules.roots[subject.id]?.once?.startMillis ?: schedules.segments[subject.id]?.segments?.firstOrNull()?.fromDay?.times(86_400_000L)
             is ReminderSubject.Occurrence -> when(val k=subject.key) {
                 is OccurrenceKey.Course -> classes[k.occurrence]?.meeting?.startMillis
                 is OccurrenceKey.Schedule -> if(k.originalDay==null) schedules.roots[k.scheduleId]?.once?.startMillis

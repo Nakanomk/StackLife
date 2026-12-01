@@ -7,6 +7,8 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentSender
 import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.Parcel
 import android.util.SizeF
@@ -26,6 +28,10 @@ import io.github.nakanomk.stacklife.courses.BellSchedule
 import io.github.nakanomk.stacklife.courses.TermSpec
 import io.github.nakanomk.stacklife.courses.campusZone
 import io.github.nakanomk.stacklife.courses.meeting
+import androidx.compose.ui.graphics.toArgb
+import io.github.nakanomk.stacklife.courses.courseColor
+import io.github.nakanomk.stacklife.planner.PageDirection
+import io.github.nakanomk.stacklife.planner.PlannerCommand
 import io.github.nakanomk.stacklife.planner.OccurrenceKey
 import io.github.nakanomk.stacklife.planner.PlannerCommand.CourseImport
 import io.github.nakanomk.stacklife.planner.PlannerCommand.TaskAdd
@@ -64,7 +70,11 @@ class WidgetProjectionTest {
         val targetKeys = tasksAndClasses.events.map { row ->
             val intent = eventIntent(context, row.target)
             assertEquals(MainActivity::class.java.name, intent.component!!.className)
-            assertEquals(row.target, intent.reminderTarget())
+            assertEquals(Intent.ACTION_VIEW, intent.action)
+            assertTrue(intent.getBooleanExtra("io.github.nakanomk.stacklife.OPEN_WIDGET_DETAIL", false))
+            val opened = requireNotNull(intent.reminderTarget())
+            assertEquals(row.target.key, opened.key)
+            assertEquals(row.target.startMillis, opened.startMillis)
             row.target.key
         }.toSet()
         assertEquals(2, targetKeys.count { it is OccurrenceKey.Course })
@@ -75,6 +85,10 @@ class WidgetProjectionTest {
         val terms = store.api.observe(PlannerQuery.Terms).first() as Terms
         val week = store.api.widgetWeek(terms, null, start, campusZone)
         assertEquals(monday.plusWeeks(1), week.week!!.next)
+        val pigment = courseColor(term.id, 0).toArgb() // Only one distinct title in this term's catalog.
+        assertEquals(listOf(pigment, pigment), week.events.map { it.courseColorArgb })
+        assertEquals(listOf(pigment, pigment), inside.events.filter { it.target.key is OccurrenceKey.Course }.map { it.courseColorArgb })
+        assertNull(inside.events.single { it.target.key is OccurrenceKey.Schedule }.courseColorArgb)
         val lanes = weeklyBands(week.events)
         assertEquals(2, lanes.size)
         assertEquals(targetKeys.filterIsInstance<OccurrenceKey.Course>().toSet(), lanes.map { it.first()!!.target.key }.toSet())
@@ -94,10 +108,16 @@ class WidgetProjectionTest {
                 val cell = (grid.getChildAt(i) as LinearLayout).getChildAt(0)
                 assertTrue(cell.hasOnClickListeners())
                 assertTrue(cell.contentDescription.contains("Review"))
+                assertEquals(pigment, (cell.background as ColorDrawable).color)
+                val bg = Color.luminance(pigment)
+                val ink = Color.luminance((cell as TextView).currentTextColor)
+                assertTrue((maxOf(bg, ink) + .05f) / (minOf(bg, ink) + .05f) >= 4.5f)
             }
             val list = hostRows(2f)
             assertEquals(2, list.childCount)
             assertTrue((0..1).all { list.getChildAt(it).findViewById<View>(R.id.widget_event_time) != null })
+            for (i in 0..1) assertEquals(pigment, (list.getChildAt(i)
+                .findViewById<View>(R.id.widget_marker).background as ColorDrawable).color)
         }
         assertTrue(store.api.widgetWeek(terms, monday.plusWeeks(1), start, campusZone).events.isEmpty())
         val outside = store.api.widgetWeek(terms, null, start.minusSeconds(7 * 86400), campusZone).week!!
@@ -116,7 +136,8 @@ class WidgetProjectionTest {
         val start = monday.atTime(10, 0).atZone(campusZone)
         repeat(6) { n -> store.apply(TaskAdd(TaskInput("Reading $n", ref = "t")), exact("@t", start.plusMinutes(n.toLong()).toOffsetDateTime(), 5)) }
         val data = store.api.widgetDay(start.toInstant(), campusZone)
-        fun render(height: Int, snapshot: WidgetSnapshot) = widgetViews(context, 123, Bundle().apply {
+        fun render(height: Int, snapshot: WidgetSnapshot, anchor: Int? = null) = widgetViews(context, 123, Bundle().apply {
+            if (anchor != null) { putLong(PAGE_DATE, snapshot.date.toEpochDay()); putInt(PAGE_START, anchor) }
             putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 240)
             putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, height)
         }, snapshot, start.toInstant().toEpochMilli())
@@ -127,12 +148,29 @@ class WidgetProjectionTest {
             val small = rows.childCount
             assertTrue(small in 1..5)
             assertTrue(rows.getChildAt(0).contentDescription.contains("Reading"))
+            val previous = content.findViewById<View>(R.id.widget_page_back)
+            val next = content.findViewById<View>(R.id.widget_page_forward)
+            val label = content.findViewById<TextView>(R.id.widget_page)
+            assertFalse(previous.isEnabled)
+            assertTrue(next.isEnabled)
+            assertFalse(label.performClick())
+            render(138, data, 100).reapply(context, content)
+            assertTrue(previous.isEnabled)
+            assertFalse(next.isEnabled)
+            assertFalse(next.performClick())
+            val pages = 1 + (data.events.size - 1) / small
+            assertEquals(context.getString(R.string.widget_page, pages, pages), label.text.toString())
+            assertTrue(rows.getChildAt(rows.childCount - 1).contentDescription.contains("Reading 5"))
             render(720, data).reapply(context, content)
             assertEquals(6, rows.childCount)
             assertEquals(View.GONE, content.findViewById<View>(R.id.widget_page).visibility)
             render(720, data.copy(events = emptyList())).reapply(context, content)
             assertEquals(0, rows.childCount)
             assertEquals(View.VISIBLE, content.findViewById<View>(R.id.widget_message).visibility)
+            assertFalse(previous.performClick())
+            assertNull(previous.contentDescription)
+            assertNull(next.contentDescription)
+            assertEquals(View.GONE, next.visibility)
         }
     }
 
@@ -156,7 +194,7 @@ class WidgetProjectionTest {
             }
             fun click(view: View, day: Int) {
                 val expected = eventIntent(context, week.events.single { it.weekday == day }.target)
-                val pending = requireNotNull(PendingIntent.getActivity(context, 0, expected,
+                val pending = requireNotNull(PendingIntent.getActivity(context, WIDGET_DETAIL_REQUEST, expected,
                     PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE))
                 clicked = null
                 assertTrue(view.performClick())
@@ -238,5 +276,103 @@ class WidgetProjectionTest {
         val many = bytes((1..20).map { SizeF(270f, 108f + 48 * it) } +
             (1..8).map { SizeF(560f, 164f + 57 * it) })
         assertTrue("Many-size update: $many bytes; two dense grids: $previousBudget", many <= previousBudget)
+    }
+
+    @Test fun timelineUsesStableKeysAcrossTiesAndFindsDistantEventsInBothDirections() = runBlocking {
+        val midnight = monday.atStartOfDay(campusZone)
+        val pivot = midnight.plusMinutes(5).toInstant()
+        store.apply(TaskAdd(TaskInput("Overnight", ref = "t")), exact("@t", midnight.minusMinutes(15).toOffsetDateTime(), 60))
+        val simultaneous = midnight.plusMonths(3).withHour(12).toOffsetDateTime()
+        (0..20).chunked(7).forEach { group ->
+            val commands = buildList<PlannerCommand> { for (i in group) {
+                add(TaskAdd(TaskInput("Same title", ref = "t$i")))
+                add(exact("@t$i", simultaneous, 30))
+            } }
+            store.apply(*commands.toTypedArray())
+        }
+        val first = store.api.widgetTimeline(pivot, campusZone, null, 20)
+        assertEquals(20, first.events.size)
+        assertEquals("Overnight", first.events.first().title)
+        assertTrue(first.events.first().ongoing(pivot.toEpochMilli()))
+        val firstPage = requireNotNull(first.timeline)
+        val position = firstPage.position
+        assertFalse(firstPage.previous)
+        assertTrue(firstPage.next)
+        assertEquals(midnight.plusMinutes(45).toInstant().toEpochMilli(), first.nextRefresh)
+        val second = store.api.widgetTimeline(pivot.plusSeconds(1), campusZone,
+            position.copy(boundary = position.last, direction = PageDirection.FORWARD), 20)
+        assertEquals(2, second.events.size)
+        val secondPage = requireNotNull(second.timeline)
+        assertTrue(secondPage.previous)
+        assertFalse(secondPage.next)
+        assertEquals(22, (first.events + second.events).map { it.target.key }.distinct().size)
+        assertEquals(first.nextRefresh, second.nextRefresh)
+        val back = store.api.widgetTimeline(pivot.plusSeconds(2), campusZone,
+            secondPage.position.copy(boundary = secondPage.position.first, direction = PageDirection.BACKWARD), 20)
+        assertEquals(first.events, back.events)
+        store.reopen()
+        val refreshed = store.api.widgetTimeline(pivot.plusSeconds(3), campusZone, secondPage.position, 1)
+        assertEquals(second.events.first(), refreshed.events.single())
+        assertEquals(position.pivot, refreshed.timeline!!.position.pivot)
+        store.apply(TaskAdd(TaskInput("Unscheduled")))
+        val reset = store.api.widgetTimeline(pivot.plusSeconds(4), campusZone, secondPage.position, 1)
+        assertEquals("Overnight", reset.events.single().title)
+        val resetPosition = requireNotNull(reset.timeline).position
+        assertNull(resetPosition.boundary)
+        assertNotEquals(position.revision, resetPosition.revision)
+        val after = store.api.widgetTimeline(Instant.ofEpochMilli(first.nextRefresh), campusZone, position, 1)
+        assertEquals(simultaneous.toInstant().toEpochMilli(), after.events.single().target.startMillis)
+        assertNotEquals(position.token, after.timeline!!.position.token)
+    }
+
+    @Test fun narrowRtlTimelineKeepsItsTargetsAndFitsOneLargeTypeRow() = runBlocking {
+        val zone = ZoneId.of("UTC")
+        val start = monday.atTime(9, 0).atZone(zone)
+        repeat(3) { store.apply(TaskAdd(TaskInput("Read chapter $it", ref = "t")),
+            exact("@t", start.plusDays(it.toLong()).toOffsetDateTime(), 45)) }
+        val now = start.toInstant().minusSeconds(10)
+        val snapshot = store.api.widgetTimeline(now, zone, null, 3)
+        val scaled = context.createConfigurationContext(Configuration().apply {
+            fontScale = 2f
+            setLayoutDirection(java.util.Locale.forLanguageTag("ar"))
+        })
+        val opts = Bundle().apply {
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 180)
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 136)
+        }
+        inst.runOnMainSync {
+            val content = widgetViews(scaled, 913, opts, snapshot, now.toEpochMilli()).apply(scaled, FrameLayout(scaled))
+            content.layoutDirection = View.LAYOUT_DIRECTION_RTL
+            val density = scaled.resources.displayMetrics.density
+            fun dp(value: Int) = (value * density).roundToInt()
+            content.measure(View.MeasureSpec.makeMeasureSpec(dp(180), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(dp(136), View.MeasureSpec.EXACTLY))
+            content.layout(0, 0, dp(180), dp(136))
+            val next = content.findViewById<View>(R.id.widget_forward)
+            val previous = content.findViewById<View>(R.id.widget_back)
+            assertTrue(next.isEnabled && !previous.isEnabled)
+            assertTrue(next.left < previous.left)
+            for (button in listOf(next, previous)) assertTrue(button.width >= dp(48) && button.height >= dp(48))
+            val rows = content.findViewById<LinearLayout>(R.id.widget_rows)
+            assertEquals(1, rows.childCount)
+            val row = rows.getChildAt(0)
+            assertTrue(row.height >= dp(48) && row.bottom <= rows.height)
+            assertNotNull(row.findViewById<View>(R.id.widget_circle))
+            assertTrue(row.contentDescription.contains("Read chapter 0"))
+            val time = row.findViewById<TextView>(R.id.widget_event_time)
+            assertTrue(time.top < row.findViewById<TextView>(R.id.widget_event_title).top)
+            assertTrue(time.text.contains(scaled.getString(R.string.widget_minutes, 45)))
+        }
+    }
+
+    @Test fun timelinePointAtPivotAppearsOnceAndExpiresWithoutASecondTick() = runBlocking {
+        val start = monday.atTime(10, 0).atZone(campusZone)
+        store.apply(TaskAdd(TaskInput("Point", ref = "p")), exact("@p", start.toOffsetDateTime(), 0))
+        val now = start.toInstant()
+        val snapshot = store.api.widgetTimeline(now, campusZone, null, 3)
+        assertEquals("Point", snapshot.events.single().title)
+        assertEquals(now.toEpochMilli() + 1, snapshot.nextRefresh)
+        val empty = store.api.widgetTimeline(now.plusMillis(1), campusZone, snapshot.timeline!!.position, 3)
+        assertTrue(empty.events.isEmpty())
     }
 }

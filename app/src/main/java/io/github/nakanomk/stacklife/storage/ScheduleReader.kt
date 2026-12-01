@@ -8,11 +8,12 @@ internal data class LoadedSchedule(val header: AgendaHeader, val pattern: Schedu
     fun row(key: OccurrenceKey.Schedule, interval: ExactInterval, version: Long = header.root.version): AgendaOccurrence {
         val (root, title, notes, owner) = header
         return AgendaOccurrence(key, root.role?.label() ?: requireNotNull(title), notes.orEmpty(), interval.startMillis,
-            interval.endMillis, owner == Owner.DONE, version, root.taskId, owner, role = root.role, icon = header.icon ?: TaskIcon.AUTO)
+            interval.endMillis, owner == Owner.DONE, version, root.taskId, owner, role = root.role, icon = header.icon ?: TaskIcon.AUTO,
+            repeatRule = key.originalDay?.let { (pattern as? SchedulePattern.Series)?.segmentFor(it)?.rule })
     }
 }
-internal fun ScheduleRow.pattern(segments: List<DailySegment>) = if (startMillis != null)
-    SchedulePattern.Once(ExactInterval(startMillis, requireNotNull(endMillis))) else SchedulePattern.Daily(segments)
+internal fun ScheduleRow.pattern(segments: List<SeriesSegment>) = if (startMillis != null)
+    SchedulePattern.Once(ExactInterval(startMillis, requireNotNull(endMillis))) else SchedulePattern.Series(segments)
 
 /** Call inside the caller's single read transaction. The database never materializes future days. */
 internal class ScheduleReader(private val dao: ScheduleDao) {
@@ -36,7 +37,7 @@ internal class ScheduleReader(private val dao: ScheduleDao) {
         if (key.originalDay != null && series.header.owner == Owner.DONE) return null
         val row = when (val pattern = series.pattern) {
             is SchedulePattern.Once -> if (key.originalDay == null) series.row(key, pattern.interval) else null
-            is SchedulePattern.Daily -> {
+            is SchedulePattern.Series -> {
                 val day = key.originalDay ?: return null
                 val exception = dao.exception(key.scheduleId, day)
                 if (exception != null) exception.actual()?.let { series.row(key, it, maxOf(exception.version, series.header.root.version)) }
@@ -63,8 +64,8 @@ internal class ScheduleReader(private val dao: ScheduleDao) {
                 val segments = dao.segments(ids).groupBy({ it.scheduleId }, { it.segment })
                 var first = Long.MAX_VALUE; var last = Long.MIN_VALUE
                 for (h in batch) {
-                    val rules = segments.getValue(h.root.id)
-                    val series = LoadedSchedule(h, SchedulePattern.Daily(rules))
+                    val rules = segments[h.root.id].orEmpty()
+                    val series = LoadedSchedule(h, SchedulePattern.Series(rules))
                     loaded[h.root.id] = series
                     for (n in rules.indices) rules[n].between(from, until, zone, rules.getOrNull(n + 1)?.fromDay) { day, actual ->
                         val key = OccurrenceKey.Schedule(h.root.id, day)

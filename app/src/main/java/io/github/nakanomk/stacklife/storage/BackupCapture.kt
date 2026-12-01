@@ -18,10 +18,10 @@ internal fun PlannerDatabase.capture(parts:Set<BackupPart>, append:(BackupRecord
     val dao=backupTablesDao()
     val workspaceOwners=Owner.entries.filter { it.authority() in parts }
     if(workspaceOwners.isNotEmpty()) for(t in dao.tasks(workspaceOwners))
-        append(BTask(t.id,t.title,t.notes,t.minutes,t.owner,t.frameId,t.queuePosition,t.completedFromFrame,t.completedFromPosition,t.icon))
+        append(BTask(t.id,t.title,t.notes,t.minutes,t.owner,t.frameId,t.queuePosition,t.completedFromFrame,t.completedFromPosition,t.icon,t.scheduleDefaultsJson.taskDefaults()))
     if(BackupPart.STACK in parts) {
         dao.frames().forEachIndexed { order,f -> append(BFrame(f.id,f.reason,f.savedAtMillis,f.source,order)) }
-        for(i in dao.items()) append(BItem(i.frameId,i.originalPosition,i.taskId,i.title,i.notes,i.minutes,i.savedSchedule(),i.referenceOnly,i.occurrenceDay,i.ownedTaskId,i.icon))
+        for(i in dao.items()) append(BItem(i.frameId,i.originalPosition,i.taskId,i.title,i.notes,i.minutes,i.savedSchedule(),i.referenceOnly,i.occurrenceDay,i.ownedTaskId,i.icon,i.scheduleDefaultsJson.taskDefaults()))
     }
     val owners by lazy(LazyThreadSafetyMode.NONE) { dao.owners().associate { it.id to it.owner } }
     val agenda by lazy(LazyThreadSafetyMode.NONE) { buildList<BackupRecord> {
@@ -70,8 +70,8 @@ internal fun PlannerDatabase.capture(parts:Set<BackupPart>, append:(BackupRecord
     if(BackupPart.HISTORY in parts) {
         historyPages(dao::threads) { c -> append(BThread(c.id,c.scope,c.title,c.updatedAtMillis,c.lastMessageId,c.scopeKey)) }
         historyPages(dao::messages) { m ->
-            require((m.payloadVersion==0 && m.eventJson==null) || (m.payloadVersion==1 && m.eventJson!=null)) { "Unsupported chat event version" }
-            append(BMessage(m.id,m.conversationId,m.role,m.text,m.eventJson?.let { Json.decodeFromString<ChatEvent>(it) }))
+            require((m.payloadVersion==0 && m.eventJson==null) || (m.payloadVersion in 1..2 && m.eventJson!=null)) { "Unsupported chat event version" }
+            append(BMessage(m.id,m.conversationId,m.role,m.text,m.eventJson?.let { decodeChatEvent(m.payloadVersion,it) }))
         }
         historyPages(dao::images) { i -> append(BImage(i.id,i.messageId,i.ordinal,i.mime,i.width,i.height,i.bytes)) }
         historyPages(dao::documents) { d -> append(BDocument(d.id,d.messageId,d.ordinal,d.mime,d.displayName,d.bytes)) }

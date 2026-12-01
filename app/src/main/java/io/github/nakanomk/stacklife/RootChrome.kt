@@ -161,6 +161,9 @@ private val dateChromeGradient = topChromeGradient.copy(startFraction = .55f)
 
 @Composable
 internal fun TopChromeBacking(source: Backdrop?, modifier: Modifier, includesDateRow: Boolean = false) {
+    // Without optics the page itself continues behind the controls and system inset.
+    // An explicitly opaque accessibility surface still shields pinned labels from scrolling text.
+    if (source == null && !wallpaperUsesSolidSurface()) return
     val surface = MaterialTheme.colorScheme.surface
     if (source == null || source is UniformPagePaper) {
         Spacer(modifier.background(surface))

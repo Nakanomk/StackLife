@@ -313,12 +313,12 @@ class CountdownUiTest {
         val start = moved.atTime(23, 40).atZone(zone).toInstant().toEpochMilli()
         val interval = ExactInterval(start, start + 60 * 60_000L)
         runBlocking { store.apply(PlannerCommand.TaskAdd(TaskInput("夜间交接", "私密备注", 60, "task")), PlannerCommand.SetSchedule("@task",
-            SchedulePattern.Daily(listOf(DailySegment(original, 600, zone.id, 60, original))))) }
+            SchedulePattern.Series(listOf(SeriesSegment(original, 600, zone.id, 60, original))))) }
         val id = runBlocking { store.state().queue.single().id }
         val occurrence = OccurrenceKey.Schedule(id, original)
         val subject = ReminderSubject.Occurrence(occurrence)
         val policy = ReminderPolicy(false, listOf(ReminderRule("private-alert", ReminderWhen.BeforeStart(30_000L))))
-        runBlocking { store.apply(PlannerCommand.SetOccurrenceOverride(occurrence, EditScope.THIS, interval), PlannerCommand.SetReminders(subject, policy)) }
+        runBlocking { store.apply(PlannerCommand.SetOccurrenceOverride(occurrence, EditScope.THIS, OccurrenceEdit.MoveThis(interval)), PlannerCommand.SetReminders(subject, policy)) }
         fun actual() = runBlocking { (store.api.observe(PlannerQuery.Occurrence(occurrence, zone)).first() as OccurrenceView).occurrence }
         val before = actual(); val revision = list().revision
         attach(); tag("day-view").performClick(); tag("day-view-events").performClick()

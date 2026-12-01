@@ -34,6 +34,14 @@ class PlannerToolTest {
         override fun discardCourseImport(draftId: String): Unit = error("tool import discard")
     }
 
+    @Test fun structuredRepeatDefaultsUseTheSameRulesAndRejectInvalidSelectors() = runBlocking {
+        val tools=PlannerTools(Reads(PlannerQuery.Queue to QueueView(emptyList())),AssistantPage.Queue,Disclosure())
+        fun input(defaults:String)=(tools.proposal(cmd("""{"kind":"task_add","title":"Fixture","scheduleDefaults":$defaults}""")) as ToolPlan.Commands).commands.single() as PlannerCommand.TaskAdd
+        val d=input("""{"repeat":{"unit":"WEEKLY","every":2,"weekdayMask":9,"end":{"kind":"count","total":3}},"reminders":[]}""").task.scheduleDefaults
+        assertEquals(TaskScheduleDefaults(RepeatRule(RepeatUnit.WEEKLY,2,9,end=RepeatEnd.Count(3)),emptyList()),d)
+        assertEquals(neutralDefaults,input("{}").task.scheduleDefaults)
+        denied { input("""{"repeat":{"unit":"YEARLY","weekdayMask":1}}""") }; denied { input("""{"reminders":[{"ruleId":"x","at":"09:00"}]}""") }
+    }
     @Test fun onlyReturnedIdsBecomeCapabilitiesEvenWithExtraReadArea() = runBlocking {
         val queue = QueueView(listOf(QueueTask("a", "A", "private-a", 15), QueueTask("b", "B", "private-b", 30)))
         val tools = PlannerTools(Reads(PlannerQuery.Queue to queue), day, Disclosure(extra = setOf(ReadArea.WORKSPACE)))

@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -85,7 +84,7 @@ internal fun rememberAppearanceTransfer(planner: PlannerApi, store: BackgroundSt
     val pending = review
     if (pending != null) {
         fun decide(yes: Boolean) { if (pending.decision.complete(yes)) committing = yes }
-        AlertDialog(onDismissRequest = { decide(false) }, title = { Text(stringResource(R.string.transfer_review)) },
+        PlannerAlertDialog(onDismissRequest = { decide(false) }, title = { Text(stringResource(R.string.transfer_review)) },
             text = {
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                     if (pending.data.refreshed) Text(stringResource(R.string.transfer_refreshed))
@@ -98,7 +97,7 @@ internal fun rememberAppearanceTransfer(planner: PlannerApi, store: BackgroundSt
             dismissButton = { TextButton(onClick = { decide(false) }) { Text(stringResource(R.string.ui_cancel)) } })
     } else if (running != null) {
         val cancel = { if (!committing) running?.cancel(); Unit }
-        AlertDialog(onDismissRequest = cancel, title = { Text(stringResource(R.string.transfer_title)) },
+        PlannerAlertDialog(onDismissRequest = cancel, title = { Text(stringResource(R.string.transfer_title)) },
             text = { Text(stringResource(R.string.transfer_busy)) }, confirmButton = {},
             dismissButton = { if (!committing) TextButton(onClick = cancel) { Text(stringResource(R.string.ui_cancel)) } })
     }

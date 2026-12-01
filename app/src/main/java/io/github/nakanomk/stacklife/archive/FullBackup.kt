@@ -97,10 +97,10 @@ internal class FullBackup(private val planner: RoomPlannerApi, private val photo
                 if (BackupPart.CONNECTION in available) expected.add(CONNECTION)
                 if (BackupPart.PREFERENCES in available) expected.add(PREFERENCES)
                 require(members.keys - binaries.keys == expected)
-                val all = planner.readBackupTables(available, directory)
+                val all = planner.readBackupTables(available, directory, manifest.version)
                 val prefs = if (BackupPart.PREFERENCES in available) preferences.toByteArray() else null
                 connectionBytes = if (BackupPart.CONNECTION in available) key.toByteArray() else null; key.erase()
-                val deviceImage = device.read(prefs, connectionBytes)
+                val deviceImage = device.read(prefs, connectionBytes, manifest.version)
                 val counts = all.counts.mapKeys { it.key.wire }.toMutableMap()
                 if (BackupPart.CONNECTION in available) counts[BackupPart.CONNECTION.wire] = deviceImage.connectionCount
                 require(counts == manifest.counts)
@@ -110,7 +110,7 @@ internal class FullBackup(private val planner: RoomPlannerApi, private val photo
                 val parts = select(BackupSelection(available, resources.backgrounds.size, resources.attachments.size, deviceImage.hasKey))?.toSet() ?: return@use null
                 require(parts.isNotEmpty() && available.containsAll(parts))
                 val tables = all.select(parts)
-                val local = if (parts == available) deviceImage else device.read(prefs.takeIf { BackupPart.PREFERENCES in parts }, connectionBytes.takeIf { BackupPart.CONNECTION in parts })
+                val local = if (parts == available) deviceImage else device.read(prefs.takeIf { BackupPart.PREFERENCES in parts }, connectionBytes.takeIf { BackupPart.CONNECTION in parts }, manifest.version)
                 // The selected blobs undergo the same format checks at publication. Validate everything
                 // else without registering an owner, revealing a key or writing to either durable store.
                 for (id in resources.backgrounds - tables.files.backgrounds) {

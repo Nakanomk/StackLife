@@ -5,11 +5,48 @@
 package io.github.nakanomk.stacklife.appearance
 
 import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.unit.LayoutDirection
 import top.yukonga.miuix.kmp.blur.BackdropEffectScope
+import top.yukonga.miuix.kmp.blur.effect
 import top.yukonga.miuix.kmp.blur.runtimeShaderEffect
 
-internal fun BackdropEffectScope.dockLens(height: Float, amount: Float, depth: Boolean, dispersion: Float, band: Float = -1f) {
+// One standalone filter per fixed receiver. Neither pixels nor the upstream effects chain
+// are part of the entry. Compare the actual uniforms directly: no key allocation on a hit.
+internal class FixedLensCache {
+    private class Entry(
+        val owner: BackdropEffectScope, val width: Float, val height: Float, val offset: Float,
+        val tl: Float, val tr: Float, val br: Float, val bl: Float,
+        val reach: Float, val amount: Float, val depth: Boolean, val dispersion: Float, val band: Float,
+        val lens: RenderEffect,
+    )
+    private var entry: Entry? = null
+
+    fun apply(scope: BackdropEffectScope, width: Float, height: Float, offset: Float,
+        tl: Float, tr: Float, br: Float, bl: Float, reach: Float, amount: Float, depth: Boolean,
+        dispersion: Float, band: Float) {
+        val e = entry
+        if (e != null && e.owner === scope && e.width == width && e.height == height && e.offset == offset &&
+            e.tl == tl && e.tr == tr && e.br == br && e.bl == bl && e.reach == reach && e.amount == amount &&
+            e.depth == depth && e.dispersion == dispersion && e.band == band) {
+            scope.effect(e.lens)
+            return
+        }
+        val input = scope.renderEffect
+        val lens = try {
+            scope.renderEffect = null
+            scope.applyLens(width, height, offset, tl, tr, br, bl, reach, amount, depth, dispersion, band)
+            scope.renderEffect
+        } finally {
+            scope.renderEffect = input
+        } ?: return
+        entry = Entry(scope, width, height, offset, tl, tr, br, bl, reach, amount, depth, dispersion, band, lens)
+        scope.effect(lens)
+    }
+}
+
+internal fun BackdropEffectScope.dockLens(height: Float, amount: Float, depth: Boolean, dispersion: Float,
+    band: Float = -1f, cache: FixedLensCache? = null) {
     val corners = shape as? CornerBasedShape ?: return
     val limit = size.minDimension * .5f
     if (limit <= 0f) return
@@ -20,18 +57,34 @@ internal fun BackdropEffectScope.dockLens(height: Float, amount: Float, depth: B
     val te = minOf(corners.topEnd.toPx(size, this), limit) / sf
     val be = minOf(corners.bottomEnd.toPx(size, this), limit) / sf
     val bs = minOf(corners.bottomStart.toPx(size, this), limit) / sf
+    val tl = if (leftToRight) ts else te
+    val tr = if (leftToRight) te else ts
+    val br = if (leftToRight) be else bs
+    val bl = if (leftToRight) bs else be
+    val w = size.width / sf
+    val h = size.height / sf
+    val offset = -padding / sf
+    val reach = minOf(height, limit) / sf
+    val refraction = -amount / sf
+    val edgeBand = if (dispersion <= 0f || band < 0f) -1f else band / sf
+    if (cache == null) applyLens(w, h, offset, tl, tr, br, bl, reach, refraction, depth, dispersion, edgeBand)
+    else cache.apply(this, w, h, offset, tl, tr, br, bl, reach, refraction, depth, dispersion, edgeBand)
+}
+
+private fun BackdropEffectScope.applyLens(width: Float, height: Float, offset: Float, tl: Float, tr: Float,
+    br: Float, bl: Float, reach: Float, refraction: Float, depth: Boolean, dispersion: Float, band: Float) {
     val dispersed = dispersion > 0f
     runtimeShaderEffect(if (dispersed) "LiquidGlassLensDispersion" else "LiquidGlassLens",
         if (dispersed) ROUNDED_RECT_REFRACTION_WITH_DISPERSION_SHADER else ROUNDED_RECT_REFRACTION_SHADER, "content") {
-        setFloatUniform("size", size.width / sf, size.height / sf)
-        setFloatUniform("offset", -padding / sf, -padding / sf)
-        if (leftToRight) setFloatUniform("cornerRadii", ts, te, be, bs) else setFloatUniform("cornerRadii", te, ts, bs, be)
-        setFloatUniform("refractionHeight", minOf(height, limit) / sf)
-        setFloatUniform("refractionAmount", -amount / sf)
+        setFloatUniform("size", width, height)
+        setFloatUniform("offset", offset, offset)
+        setFloatUniform("cornerRadii", tl, tr, br, bl)
+        setFloatUniform("refractionHeight", reach)
+        setFloatUniform("refractionAmount", refraction)
         setFloatUniform("depthEffect", if (depth) 1f else 0f)
         if (dispersed) {
             setFloatUniform("chromaticAberration", dispersion)
-            setFloatUniform("chromaticEdgeBand", if (band < 0f) -1f else band / sf)
+            setFloatUniform("chromaticEdgeBand", band)
             setFloatUniform("chromaticBandHorizontal", 0f)
         }
     }

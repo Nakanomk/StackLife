@@ -34,6 +34,7 @@ class ArchiveCodecTest {
         val staged = HashMap<String, ByteArrayOutputStream>()
         val result = ArchiveCodec.read(AppearanceLayout, valid().inputStream(), { ByteArrayOutputStream().also { file -> staged[it] = file } })
         assertEquals(setOf(name), staged.keys); assertArrayEquals(data, staged.getValue(name).toByteArray())
+        assertEquals(1, result.version)
         assertEquals(ArchiveType.APPEARANCE.wire, result.contentType); assertEquals(mapOf("appearance" to 1), result.counts)
         val badClose = object : OutputStream() {
             override fun write(b: Int) = Unit
@@ -42,6 +43,20 @@ class ArchiveCodecTest {
         try { ArchiveCodec.write(AppearanceLayout, mapOf("appearance" to 1), listOf(ArchiveSource(name) { data.inputStream() }), badClose); fail() }
         catch (_: IOException) { }
     }
+    @Test fun fullBackupWritesV2AcceptsV1AndRejectsUnknownVersions() {
+        val member = "records/queue.jsonl"
+        val wire = ByteArrayOutputStream().also {
+            ArchiveCodec.write(FullBackupLayout, mapOf("queue" to 0), listOf(ArchiveSource(member) { byteArrayOf().inputStream() }), it)
+        }.toByteArray()
+        val (rows, header) = entries(wire)
+        val text = header.second.decodeToString()
+        fun read(bytes: ByteArray) = ArchiveCodec.read(FullBackupLayout, bytes.inputStream(), { ByteArrayOutputStream() })
+        assertEquals(2, read(wire).version)
+        fun version(n: Int) = zip(listOf(rows, header.first to text.replace("\"version\":2", "\"version\":$n").encodeToByteArray()))
+        assertEquals(1, read(version(1)).version)
+        invalid(version(0), FullBackupLayout); invalid(version(3), FullBackupLayout)
+    }
+
     @Test fun traversalForeignContentUndeclaredMembersAndDuplicateLocalPathsFailClosed() {
         val (record, manifest) = entries(valid())
         for (wrong in listOf("../escape", "/appearance/settings.json", "appearance/./settings.json", "appearance\\settings.json", "connections/keys.json", "history/messages")) {

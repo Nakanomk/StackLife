@@ -957,7 +957,7 @@ class DayTimelineTest {
     }
 
     @Test fun twentiethPointCanBeMovedAndCompletedWithoutMovingOrCompletingItsSeries() {
-        val pattern = SchedulePattern.Daily(listOf(DailySegment(query.date.toEpochDay(), 10 * 60, query.zone.id, 0)))
+        val pattern = SchedulePattern.Series(listOf(SeriesSegment(query.date.toEpochDay(), 10 * 60, query.zone.id, 0)))
         runBlocking { store.apply(*buildList {
             for (i in 1..20) {
                 add(TaskAdd(TaskInput("单点$i", notes = "笔记$i", minutes = 0, ref = "p$i")))

@@ -41,6 +41,7 @@ import io.github.nakanomk.stacklife.appearance.LocalMotionEnabled
 import io.github.nakanomk.stacklife.appearance.scrollBoundaryHaptics
 import io.github.nakanomk.stacklife.workspace.TaskIconTitle
 import io.github.nakanomk.stacklife.planner.*
+import io.github.nakanomk.stacklife.i18n.uiText
 import androidx.compose.ui.text.style.TextDecoration
 import io.github.nakanomk.stacklife.transitions.rememberRouteLaunch
 import kotlinx.coroutines.delay
@@ -215,9 +216,8 @@ internal fun AgendaEventCard(entry: AgendaOccurrence, day: PlannerQuery.Day, rev
             val scheme = MaterialTheme.colorScheme
             val range = if (entry.point) stringResource(R.string.slot_point_at, clockLabel(entry.startMillis, day))
                 else "${clockLabel(entry.startMillis, day)}–${clockLabel(entry.endMillis, day)}"
-            val state = stringResource(when {
+            val state = if (entry.repeating && !entry.completed) entry.repeatRule?.summary() ?: uiText("Moved occurrence","移动的发生项") else stringResource(when {
                 entry.completed -> R.string.today_done
-                entry.daily -> R.string.slot_daily
                 entry.owner == Owner.FRAME -> R.string.today_stacked_occupied
                 else -> R.string.today_queue
             })
@@ -236,7 +236,7 @@ internal fun AgendaEventCard(entry: AgendaOccurrence, day: PlannerQuery.Day, rev
         }
     }
     val check: @Composable () -> Unit = {
-        val description = stringResource(if (entry.completed) R.string.agenda_reopen else if (entry.daily) R.string.slot_complete_this else R.string.agenda_complete, entry.title)
+        val description = stringResource(if (entry.completed) R.string.agenda_reopen else if (entry.repeating) R.string.slot_complete_this else R.string.agenda_complete, entry.title)
         Checkbox(checked = entry.completed, enabled = enabled, modifier = Modifier.size(48.dp).semantics { contentDescription = description },
             onCheckedChange = { complete(PlannerCommand.SetOccurrenceCompletion(entry.key, it, revision, entry.version)) })
     }

@@ -31,7 +31,7 @@
     <string name="slot_kept_exceptions">保留的单次例外：%1$d</string>
     <string name="slot_overlap_notice">此时段与其他 %1$d 项重叠。</string>
     <string name="slot_pick_zone">选择 IANA 时区</string>
-    <string name="slot_choose_shorter">请为每日系列选择滚轮范围内的时长。</string>
+    <string name="slot_choose_shorter">请为重复系列选择滚轮范围内的时长。</string>
     <string name="slot_this_completed">已完成这次事件</string>
     <string name="slot_release_this">松手仅调整这次事件</string>
 </resources>

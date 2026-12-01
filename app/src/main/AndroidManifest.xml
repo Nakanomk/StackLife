@@ -12,6 +12,7 @@
     <application
         android:name=".StackLifeApplication"
         android:allowBackup="false"
+        android:supportsRtl="true"
         android:usesCleartextTraffic="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="false"
@@ -37,6 +38,10 @@
         <receiver android:name=".widget.WeekWidgetProvider" android:label="@string/widget_week" android:exported="false">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_week" />
+        </receiver>
+        <receiver android:name=".widget.TimelineWidgetProvider" android:label="@string/widget_timeline" android:exported="false">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_timeline" />
         </receiver>
         <receiver android:name=".widget.WidgetRefreshReceiver" android:exported="false">
             <intent-filter>

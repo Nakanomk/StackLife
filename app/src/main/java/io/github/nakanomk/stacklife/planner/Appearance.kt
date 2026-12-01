@@ -64,7 +64,7 @@ data class Appearance(
     val pageBackgrounds: Map<Destination, WallpaperSpec> = emptyMap(),
     val showCourseGrid: Boolean = false,
     val dayScrollEffect: DayScrollEffect = DayScrollEffect.WHEEL,
-    val showNowLine: Boolean = true,
+    val showNowLine: Boolean = false,
     val nowArrow: Boolean = true,
     val navigationHaptics: HapticLevel = HapticLevel.LIGHT,
     val edgeHaptics: HapticLevel = HapticLevel.LIGHT,

@@ -78,7 +78,6 @@ class AppearanceResourcesTest {
         val draft = mutableStateOf<ThemeMode?>(null)
         val glass = mutableStateOf(true)
         val fontScale = mutableStateOf(1f)
-        val surface = IntArray(1)
         val context = ui.activity.applicationContext
         val folder = Files.createTempDirectory(context.cacheDir.toPath(), "bars-photo-").toFile()
         val id = UUID.randomUUID().toString()
@@ -92,8 +91,6 @@ class AppearanceResourcesTest {
                 File(directory, id).outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
             } finally { bitmap.recycle() }
             @Composable fun content() {
-                val fill = MaterialTheme.colorScheme.surface.toArgb()
-                SideEffect { surface[0] = fill }
                 DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(fontScale.value)) {
                     Page {
                         RootPane(header = {
@@ -156,9 +153,10 @@ class AppearanceResourcesTest {
                                     probes.all { distance(at(it, top - 1), at(it, top)) < 8 } &&
                                     // The continuous wash fades as it approaches the clear edge.
                                     probes.any { distance(at(it, top / 2), at(it, top * 2)) > 4 }
-                            } else probes.all { x -> listOf(0, top / 2, top - 1, top, top + 1).all { y ->
-                                distance(at(x, y), surface[0]) <= 2
-                            } }
+                            } else chroma(0) && chroma(top) && probes.all { x ->
+                                val paper = at(x, decor.height() / 2)
+                                listOf(0, top / 2, top - 1, top, top + 1).all { y -> distance(at(x, y), paper) <= 2 }
+                            }
                             failure = "light=$light, glass=$transmitting, inset=$top, " +
                                 "top=${at(left, top / 2).toUInt().toString(16)}, seam=${at(left, top).toUInt().toString(16)}"
                             matches

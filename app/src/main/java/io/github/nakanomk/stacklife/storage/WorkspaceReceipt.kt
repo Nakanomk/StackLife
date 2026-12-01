@@ -53,7 +53,7 @@ internal class WorkspaceReceipt private constructor(val id: String, val deadline
     private data class OwnerImage(val owner: Owner, val frame: String?, val completedFrame: String?, val completedPosition: Int?) {
         constructor(t: TaskRow) : this(t.owner, t.frameId, t.completedFromFrame, t.completedFromPosition)
     }
-    private class Image(val queue: List<String>, val tasks: Map<String, OwnerImage>, val frames: Map<String, Frame?>, val schedule: Schedule?)
+    private class Image(val queue: List<String>, val tasks: Map<String, OwnerImage>, val frames: Map<String, Frame?>, val schedules: Map<String, Schedule>)
 
     /** Caller holds the same Room transaction as both images and all updates. Returns a concrete schedule warning. */
     fun reverse(db: PlannerDatabase, keepOnly: Boolean, kept: Boolean, revision: Long): Boolean {
@@ -75,7 +75,7 @@ internal class WorkspaceReceipt private constructor(val id: String, val deadline
             if ((if (willDelete) row != expected.row else row.copy(reason = expected.row.reason) != expected.row) ||
                 dao.savedItems(id) != expected.items || dao.restorableIds(id) != if (kept && emptied == id) emptyList() else expected.members) conflict()
         }
-        if (effect is WorkspaceEffect.Removed && agenda.header(effect.taskId) != null) conflict()
+        if (effect is WorkspaceEffect.Removed && effect.taskIds.chunked(900).any { agenda.headers(it).isNotEmpty() }) conflict()
         val currentOrder = if (changed.isEmpty()) emptyList() else dao.queueIds()
         val target = if (changed.isEmpty()) emptyList() else restoreQueue(before.queue, after.queue, currentOrder, changed)
         val targetIndices = target.withIndex().associate { (index, id) -> id to index }
@@ -93,10 +93,10 @@ internal class WorkspaceReceipt private constructor(val id: String, val deadline
         for ((id, frame) in before.frames) if (frame == null) {
             dao.deleteFrameItems(id); if (dao.deleteEmptyFrame(id) != 1) conflict()
         }
-        before.schedule?.insert(agenda, revision)
-        return before.schedule?.overlaps(db) == true
+        for (s in before.schedules.values) s.insert(agenda, revision)
+        return before.schedules.values.any { it.overlaps(db) }
     }
-    val restoresSchedule get() = before.schedule != null
+    val recheckReminders get() = before.schedules.isNotEmpty() || effect is WorkspaceEffect.FinishedQueueTasks
 
     companion object {
         private fun rows(dao: PlannerDao, ids: Set<String>) = buildMap {
@@ -108,16 +108,22 @@ internal class WorkspaceReceipt private constructor(val id: String, val deadline
                 is WorkspaceEffect.Pushed -> { tasks.addAll(effect.taskIds); frames.add(effect.frameId) }
                 is WorkspaceEffect.Restored -> { tasks.addAll(effect.taskIds); frames.add(effect.frameId)
                     effect.swapped?.let { tasks.addAll(it.taskIds); frames.add(it.frameId) } }
-                is WorkspaceEffect.Removed -> tasks.add(effect.taskId)
+                is WorkspaceEffect.Removed -> { tasks.addAll(effect.taskIds); effect.frameId?.let(frames::add) }
+                is WorkspaceEffect.FinishedQueueTasks -> tasks.addAll(effect.taskIds)
                 is WorkspaceEffect.DeletedHistory -> frames.addAll(effect.frameIds)
             }
             val dao = db.plannerDao(); val agenda = db.scheduleDao()
             fun image(withSchedule: Boolean) = Image(if (tasks.isEmpty()) emptyList() else dao.queueIds(),
                 rows(dao, tasks).mapValues { OwnerImage(it.value) }, frames.associateWith { key -> dao.frame(key)?.let {
                     Frame(it, requireNotNull(dao.savedRowId(key)), dao.savedItems(key), dao.restorableIds(key)) } },
-                if (withSchedule && effect is WorkspaceEffect.Removed) agenda.header(effect.taskId)?.root?.let { root ->
-                    Schedule(root, agenda.segments(listOf(root.id)), agenda.exceptions(root.id), agenda.scheduleSettings(root.id), agenda.scheduleRules(root.id))
-                } else null)
+                if (withSchedule && effect is WorkspaceEffect.Removed) buildMap {
+                    for (ids in effect.taskIds.chunked(900)) {
+                        val segments = agenda.segments(ids).groupBy { it.scheduleId }
+                        for (header in agenda.headers(ids)) { val root = header.root
+                            put(root.id,Schedule(root,segments[root.id].orEmpty(),agenda.exceptions(root.id),agenda.scheduleSettings(root.id),agenda.scheduleRules(root.id)))
+                        }
+                    }
+                } else emptyMap())
             val before = image(true); apply(); return WorkspaceReceipt(id, deadline, effect, before, image(false))
         }
         private fun conflict(): Nothing = throw InvalidCommand(uiText("The affected tasks, queue order or frame changed. Nothing was undone.", "相关任务、队列顺序或栈帧已改变，未撤回任何更改。"))

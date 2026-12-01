@@ -3,10 +3,14 @@ package io.github.nakanomk.stacklife.archive
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
+import androidx.test.platform.app.InstrumentationRegistry
 import io.github.nakanomk.stacklife.appearance.BackgroundStore
 import io.github.nakanomk.stacklife.assistant.*
 import io.github.nakanomk.stacklife.planner.*
 import io.github.nakanomk.stacklife.storage.RoomPlannerApi
+import io.github.nakanomk.stacklife.widget.WidgetKind
+import java.time.LocalDate
+import java.time.ZoneOffset
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.util.UUID
@@ -22,6 +26,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.*
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import okhttp3.OkHttpClient
@@ -53,6 +58,104 @@ internal class ArchiveFixture(d: BackupDeviceTest.Device) {
 
 @RunWith(AndroidJUnit4::class)
 class FullBackupIntegrationTest {
+    @Test fun v1DailyArchiveRestoresOriginalKeysAndReexportsV2DefaultsHistoryAndWidgetKinds() = runBlocking {
+        val day = LocalDate.of(2026, 9, 7).toEpochDay()
+        val key = OccurrenceKey.Schedule("b", day + 1)
+        val moved = (day + 7) * 86_400_000L + 36_000_000L
+        val oldTemplates = listOf(WidgetTemplate(WidgetKind.WEEK, day, day, 3), WidgetTemplate(WidgetKind.TODAY, null, day, 2))
+        val parts = setOf(BackupPart.QUEUE, BackupPart.STACK, BackupPart.TODAY, BackupPart.HISTORY, BackupPart.PREFERENCES)
+        // Frozen STORED ZIP: authentic v1 row shapes (old segment fields, nested daily and weekly:Boolean).
+        // A writer change cannot silently update the input under test.
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        BackupDeviceTest.Device().use { first -> BackupDeviceTest.Device().use { second ->
+            val a = ArchiveFixture(first)
+            suspend fun inspect(f: ArchiveFixture) {
+                val item = f.workspace().frames.single().items.single()
+                assertEquals("Saved", item.title)
+                val summary = ScheduleSummary("b", SchedulePattern.Series(listOf(SeriesSegment(day, 420, "UTC", 20))))
+                assertEquals(summary, item.schedule)
+                assertEquals(ScheduleSummary("b", SchedulePattern.Series(listOf(
+                    SeriesSegment(day, 540, "UTC", 30, day + 2), SeriesSegment(day + 3, 600, "UTC", 45, day + 5)))),
+                    item.current?.schedule)
+                val event = (f.planner.observe(PlannerQuery.Occurrence(key, ZoneOffset.UTC)).first() as OccurrenceView).occurrence
+                assertEquals(key, event?.key); assertEquals(moved, requireNotNull(event).startMillis); assertTrue(event.completed)
+                val root = f.planner.observe(PlannerQuery.Reminders(ReminderSubject.Schedule("b"))).first() as ReminderView
+                assertEquals(listOf(ReminderRule("early", ReminderWhen.BeforeStart(300_000))), root.effective)
+                val historic = requireNotNull(f.chat.observeMessages(1).first().single().event)
+                assertEquals(ProposalStatus.APPLIED, historic.status)
+                assertTrue((historic.changes.first().before as AppearanceSnapshot).value.showNowLine)
+                assertFalse((historic.changes.first().after as AppearanceSnapshot).value.showNowLine)
+                assertEquals(summary, (historic.changes.last().after as SeriesSnapshot).schedule)
+            }
+            val restored = a.archive.restore({ assets.open("backup/v1-daily.zip") }, {
+                assertEquals(parts, it.parts); it.parts
+            }) { assertTrue(it.conflicts.toString(), it.conflicts.isEmpty()); true }
+            assertNotNull(restored)
+            first.reopen()
+            val migrated = ArchiveFixture(first)
+            inspect(migrated)
+            val q = migrated.workspace().queue.single()
+            assertEquals(0, q.minutes); assertNull(q.schedule); assertEquals(TaskScheduleDefaults(), q.scheduleDefaults)
+            assertTrue(BackupWidgetTemplates.snapshot(first.app).containsAll(oldTemplates))
+
+            val defaults = TaskScheduleDefaults(RepeatRule(RepeatUnit.WEEKLY, 2, 9, end = RepeatEnd.Count(4)),
+                listOf(ReminderRule("brief", ReminderWhen.BeforeStart(300_000))))
+            migrated.apply(PlannerCommand.TaskEdit(q.id, scheduleDefaults = defaults))
+            val templates = oldTemplates + WidgetTemplate(WidgetKind.TIMELINE, null, null, null)
+            BackupWidgetTemplates.restore(first.app, templates, BackupWidgetTemplates.existing(first.app), "v2-template-test")
+            val current = migrated.pack(parts)
+            val members = linkedMapOf<String, ByteArrayOutputStream>()
+            val manifest = ArchiveCodec.read(FullBackupLayout, current.inputStream(), { name -> ByteArrayOutputStream().also { members[name] = it } })
+            assertEquals(2, manifest.version)
+            val frame = members.getValue("records/stack.jsonl").toString("UTF-8").lineSequence().filter(String::isNotBlank)
+                .map { Json.parseToJsonElement(it).jsonObject }.single { it["type"] == JsonPrimitive("frameItem") }
+            val saved = frame.getValue("saved").jsonObject
+            assertEquals(2, saved.getValue("payloadVersion").jsonPrimitive.int)
+            assertEquals(JsonPrimitive("series"), saved.getValue("schedule").jsonObject.getValue("pattern").jsonObject["type"])
+            val b = ArchiveFixture(second)
+            assertNotNull(b.archive.restore({ current.inputStream() }, { it.parts }) {
+                assertTrue(it.conflicts.toString(), it.conflicts.isEmpty()); true
+            })
+            second.reopen()
+            val cold = ArchiveFixture(second)
+            inspect(cold)
+            assertEquals(q.copy(scheduleDefaults = defaults), cold.workspace().queue.single())
+            assertTrue(BackupWidgetTemplates.snapshot(second.app).containsAll(templates))
+        } }
+    }
+
+    @Test fun invalidV2RepeatRuleIsRejectedBeforeSelectionOrConfirmation() = runBlocking {
+        BackupDeviceTest.Device().use { d ->
+            val f = ArchiveFixture(d)
+            f.apply(PlannerCommand.TaskAdd(TaskInput("Only this fixture", scheduleDefaults =
+                TaskScheduleDefaults(RepeatRule(RepeatUnit.WEEKLY, every = 2, weekdayMask = 9)))))
+            val before = f.workspace()
+            val parts = setOf(BackupPart.QUEUE, BackupPart.STACK)
+            val files = mutableMapOf<String, ByteArrayOutputStream>()
+            val manifest = ArchiveCodec.read(FullBackupLayout, f.pack(parts).inputStream(), { name -> ByteArrayOutputStream().also { files[name] = it } })
+            val sources = files.map { (name, file) ->
+                val bytes = if (name == "records/queue.jsonl") {
+                    val valid = Json.parseToJsonElement(file.toString("UTF-8").trimEnd()).jsonObject
+                    val defaults = valid.getValue("scheduleDefaults").jsonObject
+                    val rule = defaults.getValue("repeat").jsonObject
+                    assertEquals(2, rule.getValue("every").jsonPrimitive.int)
+                    val broken = JsonObject(rule + ("every" to JsonPrimitive(0)))
+                    (JsonObject(valid + ("scheduleDefaults" to JsonObject(defaults + ("repeat" to broken)))).toString() + "\n").encodeToByteArray()
+                } else file.toByteArray()
+                ArchiveSource(name) { bytes.inputStream() }
+            }
+            val corrupt = ByteArrayOutputStream().also { ArchiveCodec.write(FullBackupLayout, manifest.counts, sources, it) }.toByteArray()
+            var selected = false; var confirmed = false
+            val error = runCatching { f.archive.restore({ corrupt.inputStream() }, { selected = true; setOf(BackupPart.STACK) }) {
+                confirmed = true; true
+            } }.exceptionOrNull()
+            assertTrue(error.toString(), error is IllegalArgumentException)
+            assertFalse(selected); assertFalse(confirmed)
+            d.reopen()
+            assertEquals(before, ArchiveFixture(d).workspace())
+        }
+    }
+
     @Test fun fullArchiveRoundTripsAcrossKeystoresAndPartialRestoreKeepsOtherOwners() = runBlocking {
         BackupDeviceTest.Device().use { source -> BackupDeviceTest.Device().use { dest ->
             val a = ArchiveFixture(source); val b = ArchiveFixture(dest)
@@ -64,6 +167,7 @@ class FullBackupIntegrationTest {
             a.chat.append(oldThread.conversationId, HistoryRole.ASSISTANT, "fixture reply")
             val original = a.workspace(); val data = a.pack(); val wire = linkedMapOf<String, ByteArrayOutputStream>()
             val manifest = ArchiveCodec.read(FullBackupLayout, data.inputStream(), { name -> ByteArrayOutputStream().also { wire[name] = it } })
+            assertEquals(2, manifest.version)
             assertEquals(BackupPart.byWire.keys, manifest.counts.keys)
             assertEquals(listOf("connection.json"), wire.filterValues { it.toString("UTF-8").contains(secret) }.keys.toList())
             assertFalse(a.pack(setOf(BackupPart.CONNECTION), key = false).toString(Charsets.ISO_8859_1).contains(secret))

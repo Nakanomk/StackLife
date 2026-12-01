@@ -242,7 +242,7 @@ class AppearanceEditorInteractionTest {
             ui.activityRule.scenario.onActivity { activity -> activity.setContent {
                 CompositionLocalProvider(LocalBackgroundStore provides photos) {
                     StackLifeTheme(a) {
-                        val fallback = if (glassUnavailableReason(a) != null) MaterialTheme.colorScheme.surface else null
+                        val fallback = if (wallpaperUsesSolidSurface()) MaterialTheme.colorScheme.surface else null
                         SideEffect { solid = fallback }
                         DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(360.dp, 520.dp))) {
                             StackLifeApp(viewModel { WorkspaceViewModel(api) })
@@ -409,11 +409,11 @@ class AppearanceEditorInteractionTest {
         val line = hasText(text(R.string.now_marker_line)) and isToggleable()
         val arrow = hasText(text(R.string.now_marker_arrow)) and isToggleable()
         fun edit() {
-            exposedField(line).assertIsOn().performTouchInput { click() }
+            exposedField(line).assertIsOff().performTouchInput { click() }
             exposedField(arrow).assertIsOn().performTouchInput { click() }
         }
         attach(); openSettings(); openGroup(layout); edit()
-        val edited = original.copy(showNowLine = false, nowArrow = false)
+        val edited = original.copy(showNowLine = true, nowArrow = false)
         awaitSaved(edited)
         // A writer changed both an unrelated group and an unedited setting of this group.
         val external = edited.copy(compact = !original.compact, theme = ThemeMode.DARK)
@@ -423,12 +423,12 @@ class AppearanceEditorInteractionTest {
         ui.waitUntil(10_000) { ui.onAllNodesWithTag("appearance-scroll").fetchSemanticsNodes().isEmpty() }
         assertEquals(original.copy(compact = external.compact, theme = external.theme), saved())
         openGroup(layout); edit()
-        field(line).assertIsOff(); field(arrow).assertIsOff()
+        field(line).assertIsOn(); field(arrow).assertIsOff()
         back(); await(row(layout))
         assertEquals(external, saved())
         assertTrue(revision() > before)
         openGroup(layout)
-        field(line).assertIsOff(); field(arrow).assertIsOff()
+        field(line).assertIsOn(); field(arrow).assertIsOff()
         ui.activityRule.scenario.close(); fixture.reopen()
         assertEquals(external, saved())
     }

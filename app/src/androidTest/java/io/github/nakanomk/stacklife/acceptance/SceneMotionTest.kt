@@ -95,8 +95,8 @@ class SceneMotionTest {
         ui.mainClock.advanceTimeBy(600)
     }
 
-    private fun pixels(): PixelMap {
-        if (!ui.mainClock.autoAdvance && android.os.Build.VERSION.SDK_INT >= 29) {
+    private fun pixels(awaitFrameCommit: Boolean = !ui.mainClock.autoAdvance): PixelMap {
+        if (awaitFrameCommit && android.os.Build.VERSION.SDK_INT >= 29) {
             // Match the submitted RenderNode frame to the held gesture's geometry;
             // Compose's test clock does not advance the platform render thread.
             val submitted = java.util.concurrent.CountDownLatch(1)
@@ -826,7 +826,8 @@ class SceneMotionTest {
         return left.red - left.blue > .18f && right.blue - right.red > .18f
     }
 
-    private fun withWorkspacePhoto(glass: Boolean, twoPapers: Boolean = false, examine: (String) -> Unit) {
+    private fun withWorkspacePhoto(glass: Boolean, twoPapers: Boolean = false, floatingTray: Boolean? = null,
+        frosted: Boolean = false, examine: (String) -> Unit) {
         val context = ui.activity.applicationContext
         val folder = Files.createTempDirectory(context.cacheDir.toPath(), "scene-photo-").toFile()
         val id = UUID.randomUUID().toString()
@@ -837,17 +838,27 @@ class SceneMotionTest {
             runBlocking { photos.recover() }
             val photo = Bitmap.createBitmap(64, 128, Bitmap.Config.ARGB_8888)
             try {
-                photo.eraseColor(android.graphics.Color.rgb(128, 12, 18))
-                Canvas(photo).drawRect(32f, 0f, 64f, 128f, Paint().apply { color = android.graphics.Color.rgb(12, 18, 144) })
+                // Dark saturated blue can be nearly invariant under the fixed tray's
+                // saturation + translucent wash. Use lighter, less saturated bands for
+                // the tray fixture so bare wallpaper cannot pass a material comparison.
+                val red = if (floatingTray != null) android.graphics.Color.rgb(176, 93, 81)
+                    else android.graphics.Color.rgb(128, 12, 18)
+                val blue = if (floatingTray != null) android.graphics.Color.rgb(82, 104, 192)
+                    else android.graphics.Color.rgb(12, 18, 144)
+                photo.eraseColor(red)
+                Canvas(photo).drawRect(32f, 0f, 64f, 128f, Paint().apply { color = blue })
                 File(File(folder, "background-images"), id).outputStream().use { check(photo.compress(Bitmap.CompressFormat.PNG, 100, it)) }
                 if (settingsPhoto != null) {
                     photo.eraseColor(android.graphics.Color.rgb(12, 144, 18))
                     File(File(folder, "background-images"), settingsPhoto).outputStream().use { check(photo.compress(Bitmap.CompressFormat.PNG, 100, it)) }
                 }
             } finally { photo.recycle() }
+            val photoSpec = WallpaperSpec(id, tint = 0f)
             val appearance = Appearance(start = Destination.WORKSPACE, theme = ThemeMode.DARK, glass = glass,
+                frostedGlass = frosted, floatingDayTray = floatingTray ?: true,
                 background = settingsPhoto?.let { WallpaperSpec(it, tint = 0f) } ?: Appearance().background,
-                pageBackgrounds = mapOf(Destination.WORKSPACE to WallpaperSpec(id, tint = 0f)))
+                pageBackgrounds = if (floatingTray == null) mapOf(Destination.WORKSPACE to photoSpec)
+                    else mapOf(Destination.WORKSPACE to photoSpec, Destination.TODAY to photoSpec))
             runBlocking {
                 val change = api.preview(listOf(PlannerCommand.EditAppearance(AppearancePatch.Replace(appearance)),
                     PlannerCommand.TaskAdd(TaskInput("Pixel witness / 交接")))) as PreviewResult.Ready
@@ -858,7 +869,8 @@ class SceneMotionTest {
             } }
             val taskId = runBlocking { store.state().queue.single().id }
             ui.waitUntil(12_000) { ui.onAllNodesWithTag("queue").fetchSemanticsNodes().isNotEmpty() }
-            val material = context.getString(if (glass) R.string.ui_glass_capsule else R.string.ui_solid_capsule)
+            val material = context.getString(when { !glass -> R.string.ui_solid_capsule
+                frosted -> R.string.ui_frosted_capsule; else -> R.string.ui_glass_capsule })
             ui.onAllNodes(hasStateDescription(material)).onFirst().assertExists()
             ui.waitUntil(12_000) { photoVisible(pixels()) }
             examine(taskId)
@@ -1005,6 +1017,106 @@ class SceneMotionTest {
             assertUncoveredPixels(parent, pixels(), Rect.Zero)
         }
     }
+
+    @Test fun fixedSolidTrayReturnsToItsMaterial() = trayMaterialTrip(floating = false, glass = false)
+    @Test fun floatingSolidTrayReturnsToItsMaterial() = trayMaterialTrip(floating = true, glass = false)
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 33)
+    @Test fun fixedFrostTrayReturnsToItsMaterial() = trayMaterialTrip(floating = false, glass = true, frosted = true)
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 33)
+    @Test fun floatingFrostTrayReturnsToItsMaterial() = trayMaterialTrip(floating = true, glass = true, frosted = true)
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 33)
+    @Test fun fixedGlassTrayReturnsToItsMaterial() = trayMaterialTrip(floating = false, glass = true)
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 33)
+    @Test fun floatingGlassTrayReturnsToItsMaterial() = trayMaterialTrip(floating = true, glass = true)
+
+    private fun trayMaterialTrip(floating: Boolean, glass: Boolean, frosted: Boolean = false) =
+        withWorkspacePhoto(glass, floatingTray = floating, frosted = frosted) {
+            val capture = "tray-$floating-$glass-$frosted"
+            val workspace = pixels(awaitFrameCommit = true)
+            keepFrame("$capture-paper", workspace)
+            val paperY = workspace.height * 3 / 5
+            val id = runBlocking {
+                store.apply(*(1..8).map { PlannerCommand.TaskAdd(TaskInput("Tray $it")) }.toTypedArray())
+                store.state().queue.last().id
+            }
+            ui.onNodeWithTag("nav:today").performClick()
+            ui.waitUntil(10_000) { ui.onAllNodesWithTag("day-tray").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("day-tray").performScrollToNode(hasTestTag("tray:$id"))
+            val row = ui.onNodeWithTag("tray:$id")
+            val origin = row.fetchSemanticsNode().boundsInRoot
+            val parent = pixels(awaitFrameCommit = true)
+            keepFrame("$capture-source", parent)
+            val tag = "route:slot:$id"
+            // Blank patch of the transparent row, away from the title, help text, and trailing icon.
+            // Sample several points so a neighboring label accidentally replayed here is observable.
+            val samples = buildList {
+                for (y in 2..7) for (x in 10..15) {
+                    val px = (origin.left + x * origin.width / 20).toInt()
+                    val py = (origin.top + y * origin.height / 10).toInt()
+                    val c = parent[px, py]
+                    if (delta(c, workspace[px, paperY]) > .06f && (-2..2).all { d ->
+                            delta(c, parent[px + d, py]) < .02f && delta(c, parent[px, py + d]) < .02f
+                        }) add(px to py)
+                }
+            }
+            assertTrue("Need flat tray material distinct from wallpaper in $origin; " +
+                "center=${parent[origin.center.x.toInt(), origin.center.y.toInt()]}, " +
+                "paper=${workspace[origin.center.x.toInt(), paperY]}, probes=${samples.size}",
+                samples.size >= 12)
+            row.performClick()
+            ui.waitUntil(10_000) { ui.onAllNodesWithTag("slot:time").fetchSemanticsNodes().isNotEmpty() }
+            // A semantics node can exist before the editor's opening frame has reached
+            // the window. Don't freeze the clock for Back until its full page is placed
+            // and submitted, including on the faster solid path.
+            ui.waitUntil(10_000) { bounds(tag) == ui.onRoot().fetchSemanticsNode().boundsInRoot }
+            keepFrame("$capture-editor", pixels(awaitFrameCommit = true))
+            val page = bounds(tag)
+            fun checkFrame(window: Rect, shot: PixelMap, stage: String) {
+                keepFrame("$capture-$stage", shot)
+                val scale = window.width / origin.width
+                val matched = samples.count { (x, y) ->
+                    val px = (window.left + (x + .5f - origin.left) * scale).toInt()
+                    val py = (window.top + (y + .5f - origin.top) * scale).toInt()
+                    delta(parent[x, y], shot[px, py]) < .045f
+                }
+                if (matched < samples.size * .94f) {
+                    val (sx, sy) = samples.first()
+                    val x = (window.left + (sx + .5f - origin.left) * scale).toInt()
+                    val y = (window.top + (sy + .5f - origin.top) * scale).toInt()
+                    fail("Tray paint missing ($stage): $origin -> $window; ($sx,$sy)=${parent[sx,sy]} -> " +
+                        "($x,$y)=${shot[x,y]}; $matched/${samples.size} probes matched")
+                }
+                assertFlyingPatch(parent, shot, origin, window)
+            }
+            withClockAndBack { input ->
+                start(input)
+                for (p in listOf(.64f, .76f, .90f, .98f, .996f, .76f)) {
+                    seek(input, p)
+                    val window = bounds(tag)
+                    assertEquals("An edge exit is not a landing", origin.width + (page.width - origin.width) * (1f - p),
+                        window.width, 3f)
+                    val shot = pixels()
+                    checkFrame(window, shot, "$p")
+                }
+                ui.runOnUiThread { input.backCancelled() }; ui.mainClock.advanceTimeBy(700)
+                assertEquals(page, bounds(tag))
+                click(ui.onNode(hasContentDescription(ui.activity.getString(R.string.ui_back)) and
+                    hasClickAction() and hasAnyAncestor(hasTestTag(tag))))
+                var checked = 0
+                for (i in 0 until 80) {
+                    ui.mainClock.advanceTimeByFrame()
+                    val window = ui.onAllNodesWithTag(tag).fetchSemanticsNodes().singleOrNull()?.boundsInRoot ?: break
+                    if (window.height < origin.height + (page.height - origin.height) * .35f) {
+                        checkFrame(window, pixels(), "back-$i")
+                        checked++
+                    }
+                }
+                assertTrue("Need normal Back landing frames", checked >= 2)
+                ui.onNodeWithTag(tag).assertDoesNotExist()
+                assertEquals(origin, row.fetchSemanticsNode().boundsInRoot)
+                assertLivePatch(parent, pixels(), origin)
+            }
+        }
 
     private fun wallpaperTrip(glass: Boolean) {
         withWorkspacePhoto(glass) { taskId ->

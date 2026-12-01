@@ -25,7 +25,8 @@ import io.github.nakanomk.stacklife.planner.Owner
 import io.github.nakanomk.stacklife.assistant.ConversationHistory
 import io.github.nakanomk.stacklife.assistant.ConversationMessageRow
 import io.github.nakanomk.stacklife.assistant.ConversationRow
-import io.github.nakanomk.stacklife.planner.SavedSchedule
+import io.github.nakanomk.stacklife.planner.decodeSavedSchedule
+import io.github.nakanomk.stacklife.planner.taskDefaults
 import io.github.nakanomk.stacklife.planner.ScheduleSummary
 import kotlinx.serialization.json.Json
 import io.github.nakanomk.stacklife.planner.FrameSummary
@@ -40,7 +41,7 @@ import io.github.nakanomk.stacklife.planner.TaskIcon
         ConversationRow::class, ConversationMessageRow::class, ConversationImageRow::class, ConversationDocumentRow::class, ScheduleRow::class,
         SegmentRow::class, ExceptionRow::class, CompletionRow::class, ReminderSettingRow::class, ReminderRuleRow::class,
         ReminderReceiptRow::class, CountdownRow::class, BackupDeviceRow::class],
-    version = 17,
+    version = 18,
     autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4),
         AutoMigration(from = 4, to = 5), AutoMigration(from = 5, to = 6), AutoMigration(from = 6, to = 7),
         AutoMigration(from = 7, to = 8), AutoMigration(from = 8, to = 9, spec = ExistingInstall::class), AutoMigration(from = 11, to = 12),
@@ -51,6 +52,7 @@ import io.github.nakanomk.stacklife.planner.TaskIcon
 abstract class PlannerDatabase : RoomDatabase() {
     internal abstract fun plannerDao(): PlannerDao
     internal abstract fun courseDao(): CourseDao
+    internal abstract fun upcomingDao(): UpcomingDao
     internal abstract fun scheduleDao(): ScheduleDao
     internal abstract fun alarmDao(): AlarmDao
     internal abstract fun graphDao(): GraphDao
@@ -61,7 +63,7 @@ abstract class PlannerDatabase : RoomDatabase() {
     companion object {
         internal fun open(context: Context, name: String): PlannerDatabase =
             Room.databaseBuilder(context.applicationContext, PlannerDatabase::class.java, name)
-                .addMigrations(AgendaMigration, GraphLinkMigration).addCallback(AgendaDefaults).build()
+                .addMigrations(AgendaMigration, GraphLinkMigration, SeriesMigration).addCallback(AgendaDefaults).build()
     }
 }
 
@@ -89,6 +91,7 @@ internal data class TaskRow(
     val completedFromFrame: String? = null,
     val completedFromPosition: Int? = null,
     @ColumnInfo(defaultValue = "'AUTO'") val icon: TaskIcon = TaskIcon.AUTO,
+    @ColumnInfo(defaultValue = "'{}'") val scheduleDefaultsJson: String = "{}",
 )
 
 @Entity(tableName = "frames", indices = [Index(value = ["savedAtMillis"])])
@@ -120,8 +123,9 @@ internal data class FrameItemRow(
     val occurrenceDay: Long? = null,
     val ownedTaskId: String? = if (referenceOnly) null else taskId,
     @ColumnInfo(defaultValue = "'AUTO'") val icon: TaskIcon = TaskIcon.AUTO,
+    @ColumnInfo(defaultValue = "'{}'") val scheduleDefaultsJson: String = "{}",
 ) {
-    fun savedSchedule() = scheduleJson?.let { snapshotJson.decodeFromString<SavedSchedule>(it).also { p -> check(p.payloadVersion == 1) } }
+    fun savedSchedule() = scheduleJson?.let(::decodeSavedSchedule)
 }
 internal val snapshotJson = Json { encodeDefaults = true }
 
@@ -137,11 +141,11 @@ internal data class SettingsRow(
     @ColumnInfo(defaultValue = "0") val keepRestoredFrames: Boolean = false,
 )
 
-internal data class TaskFields(val id: String, val title: String, val notes: String, val minutes: Int, val icon: TaskIcon) {
-    fun view(schedule: ScheduleSummary? = null) = QueueTask(id, title, notes, minutes, schedule, icon)
+internal data class TaskFields(val id: String, val title: String, val notes: String, val minutes: Int, val icon: TaskIcon, val scheduleDefaultsJson: String) {
+    fun view(schedule: ScheduleSummary? = null) = QueueTask(id, title, notes, minutes, schedule, icon, scheduleDefaultsJson.taskDefaults())
 }
 internal data class ItemState(@Embedded val item: FrameItemRow, @Embedded(prefix = "live_") val current: TaskFields?)
-private const val FRAME_ITEMS = """SELECT i.*, t.id AS live_id, t.title AS live_title, t.notes AS live_notes, t.minutes AS live_minutes, t.icon AS live_icon
+private const val FRAME_ITEMS = """SELECT i.*, t.id AS live_id, t.title AS live_title, t.notes AS live_notes, t.minutes AS live_minutes, t.icon AS live_icon,t.scheduleDefaultsJson AS live_scheduleDefaultsJson
     FROM frame_items i LEFT JOIN tasks t ON NOT i.referenceOnly AND t.id=i.ownedTaskId AND t.frameId=i.frameId AND t.owner='FRAME' """
 internal data class PositionUpdate(val id: String, val queuePosition: Int)
 internal data class QueuePositionLabel(val id: String, val queuePosition: Int, val title: String)
@@ -151,13 +155,13 @@ internal interface PlannerDao {
     @Query("SELECT * FROM planner_settings WHERE id = 1")
     fun settings(): SettingsRow?
 
-    @Query("SELECT id,title,notes,minutes,icon FROM tasks WHERE owner='QUEUE' ORDER BY queuePosition")
+    @Query("SELECT id,title,notes,minutes,icon,scheduleDefaultsJson FROM tasks WHERE owner='QUEUE' ORDER BY queuePosition")
     fun visibleQueue(): List<TaskFields>
 
-    @Query("SELECT id,title,notes,minutes,icon FROM tasks WHERE id=:id AND owner!='REMOVED'")
+    @Query("SELECT id,title,notes,minutes,icon,scheduleDefaultsJson FROM tasks WHERE id=:id AND owner!='REMOVED'")
     fun currentTask(id: String): TaskFields?
 
-    @Query("""SELECT t.id,t.title,t.notes,t.minutes,t.icon FROM tasks t WHERE t.owner='QUEUE'
+    @Query("""SELECT t.id,t.title,t.notes,t.minutes,t.icon,t.scheduleDefaultsJson FROM tasks t WHERE t.owner='QUEUE'
         AND NOT EXISTS (SELECT 1 FROM agenda_schedules s WHERE s.taskId=t.id AND s.enabled) ORDER BY t.queuePosition""")
     fun dayTray(): List<TaskFields>
 

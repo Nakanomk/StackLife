@@ -78,6 +78,14 @@ class AppearanceTest {
             }
             val target = if (style == NavStyle.FLOATING) "workspace" else "countdown"
             ui.onNodeWithTag("nav:$target").performClick().assertIsSelected()
+            if (style == NavStyle.DOCKED) {
+                val bar = ui.onNodeWithTag("navigation-capsule")
+                val iconHeight = bar.fetchSemanticsNode().boundsInRoot.height
+                runBlocking { store.apply(PlannerCommand.EditAppearance(AppearancePatch.Replace(hidden.copy(navStyle = style, showNavLabels = true)))) }
+                val label = hasText(Destination.TODAY.dockLabel) and hasAnyAncestor(hasTestTag("nav:today"))
+                ui.waitUntil(5_000) { ui.onAllNodes(label, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+                assertTrue("Icon-only dock must reclaim space for the page", iconHeight < bar.fetchSemanticsNode().boundsInRoot.height)
+            }
         }
     }
 

@@ -96,7 +96,7 @@ class WorkspaceUiTest {
         val date = java.time.LocalDate.now().plusDays(2); val zone = java.time.ZoneId.systemDefault()
         val p = store.proposal(PlannerCommand.TaskAdd(TaskInput("已完成原项", "源笔记", ref="done")),
             PlannerCommand.TaskFinish("@done"), PlannerCommand.TaskAdd(TaskInput("每日原项", ref="d")),
-            PlannerCommand.SetSchedule("@d", SchedulePattern.Daily(listOf(DailySegment(date.toEpochDay(),600,zone.id,0)))),
+            PlannerCommand.SetSchedule("@d", SchedulePattern.Series(listOf(SeriesSegment(date.toEpochDay(),600,zone.id,0)))),
             PlannerCommand.GraphCreate("依赖", "g"), PlannerCommand.GraphPatch("@g",listOf(
                 GraphEdit.LinkExisting(GraphLink.Task("@done"),ref="a"),GraphEdit.LinkExisting(GraphLink.Occurrence("@d",date.toEpochDay()),ref="b"),GraphEdit.AddEdge("@a","@b"))),
             PlannerCommand.GraphFrame("@g","@b","引用快照",ref="f"))
@@ -109,6 +109,7 @@ class WorkspaceUiTest {
         await(hasText(ui.activity.getString(R.string.graph_no_restorable))).assertIsDisplayed()
         ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         await(hasTestTag("frame-source:0")).performScrollTo().performClick()
+        ui.onNodeWithText("删除任务").assertDoesNotExist()
         await(hasText("已完成原项")).assertIsDisplayed(); await(hasText("已完成")).assertIsDisplayed()
         await(hasText("编辑任务") and hasClickAction()).performClick()
         await(hasTestTag("title:0")).performTextReplacement("编辑后的原项")
@@ -208,6 +209,46 @@ class WorkspaceUiTest {
         awaitQueue()
     }
 
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun manualFrameActionsKeepTheFocusedTitleClearAndSaveBothDrafts() {
+        runBlocking { store.apply(PlannerCommand.EditAppearance(AppearancePatch.Replace(
+            Appearance(start = Destination.WORKSPACE, glass = true, reduceMotion = true)))) }
+        val size = androidx.compose.runtime.mutableStateOf(DpSize(320.dp, 740.dp))
+        ui.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size.value) then DeviceConfigurationOverride.FontScale(2f)) {
+                StackLifeApp(viewModel { WorkspaceViewModel(store.api) })
+            }
+        }
+        fun action(label: Int) = await(hasText(ui.activity.getString(label)) and hasClickAction())
+        action(R.string.ui_stack).performClick()
+        action(R.string.ui_new_frame).performClick()
+        fun field(tag: String): SemanticsNodeInteraction {
+            val selector = hasTestTag(tag)
+            scrollTo(selector)
+            return await(selector).performScrollTo()
+        }
+        field("reason").performTextReplacement("Review")
+        field("title:0").performTextReplacement("First")
+        val add = action(R.string.ui_add_another)
+        val save = action(R.string.ui_save_frame)
+        val a = add.assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
+        val b = save.assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
+        assertTrue(!a.overlaps(b))
+        add.performTouchInput { click() }
+        ui.runOnIdle { size.value = DpSize(680.dp, 320.dp) }
+        val second = field("title:1")
+        second.performTouchInput { click() }
+        second.performTextReplacement("Second")
+        second.assertIsFocused().performScrollTo()
+        val focused = second.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        for (control in listOf(add, save)) {
+            assertTrue("Footer covers the focused frame title", !focused.overlaps(control.fetchSemanticsNode().boundsInRoot))
+        }
+        save.assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
+        await(hasTestTag("frames")).assertIsDisplayed()
+        assertEquals(listOf("First", "Second"), runBlocking { store.state() }.frames.single().items.map { it.title })
+    }
+
     @Test fun addTaskFloatsAboveCenteredNavigationOnTodayAndInTheQueue() {
         ui.setContent { StackLifeApp(viewModel { WorkspaceViewModel(store.api) }) }
         fun checkPlacement() {
@@ -275,7 +316,7 @@ class WorkspaceUiTest {
         val pushed = awaitQueue().frames.single()
         assertEquals("", pushed.reason)
         await(hasTestTag("frame:${pushed.id}")).assertIsDisplayed()
-        await(hasText("已压栈")).assertIsDisplayed()
+        await(hasText("已压栈 · 2")).assertIsDisplayed()
         ui.onNodeWithTag("push-reason").assertDoesNotExist()
         ui.onNodeWithText("补充原因").performClick()
         await(hasTestTag("push-reason")).performTextInput("去开会")
@@ -292,7 +333,7 @@ class WorkspaceUiTest {
         val interrupted = awaitQueue("X")
         await(hasText("栈") and hasClickAction()).performClick()
         ui.onNodeWithTag("frame:${interrupted.frames.single().id}").performClick()
-        ui.onNodeWithText("选择恢复").performClick()
+        ui.onNodeWithText("选择").performClick()
         val selectB = hasText("B") and isToggleable()
         scrollTo(selectB)
         ui.onNode(selectB).performClick()
@@ -384,7 +425,7 @@ class WorkspaceUiTest {
         } finally { ui.mainClock.autoAdvance = true }
         ui.onNodeWithTag("push-reason").performTextInput("减少动效")
         ui.onNodeWithText("保存").performClick()
-        await(hasText("已压栈")).assertIsDisplayed()
+        await(hasText("已压栈 · 1")).assertIsDisplayed()
         assertEquals(pushed.copy(reason = "减少动效"), runBlocking { store.state() }.frames.single())
         ui.onNodeWithText("补充原因").assertDoesNotExist()
     }
@@ -575,14 +616,178 @@ class WorkspaceUiTest {
         assertEquals(before, runBlocking { store.state() })
         db.execSQL("DROP TRIGGER reject_push")
         ui.onNodeWithTag("queue-push").performClick()
-        await(hasText("已压栈")).assertIsDisplayed()
+        await(hasText("已压栈 · 1")).assertIsDisplayed()
         val dismissPush = SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss) and
-            (hasText("已压栈") or hasAnyDescendant(hasText("已压栈")))
+            (hasText("已压栈 · 1") or hasAnyDescendant(hasText("已压栈 · 1")))
         await(dismissPush).performSemanticsAction(SemanticsActions.Dismiss)
         ui.waitUntil(timeoutMillis = 5_000) { ui.onAllNodesWithTag("push-feedback").fetchSemanticsNodes().isEmpty() }
         val frame = awaitQueue().frames.single()
         assertEquals("", frame.reason)
         assertEquals(listOf(before.queue.single().id), frame.items.map { it.taskId })
+    }
+
+    private fun queueControl(tag: String): SemanticsNodeInteraction {
+        await(hasTestTag("queue")).performScrollToIndex(0)
+        return await(hasTestTag(tag))
+    }
+
+    private fun checkQueue(title: String) {
+        val match = hasText(title) and isToggleable()
+        await(hasTestTag("queue")).performScrollToNode(match)
+        await(match).performClick()
+    }
+
+    @Test fun queueDeleteConfirmsWholeSelectionAndUndoKeepsTheNewTail() {
+        runBlocking { store.apply(*listOf("X", "Y", "Z", "W").map { PlannerCommand.TaskAdd(TaskInput(it)) }.toTypedArray()) }
+        val before = runBlocking { store.state() }
+        show()
+        queueControl("queue-select").performClick()
+        queueControl("queue-delete").assertIsNotEnabled()
+        queueControl("selection-all").performClick()
+        await(hasText("已选 4 项")).assertIsDisplayed()
+        queueControl("selection-all").performClick()
+        queueControl("queue-finish").assertIsNotEnabled()
+        checkQueue("W"); checkQueue("Y")
+        queueControl("queue-delete").performClick()
+        await(hasText("将删除 2 项任务", substring = true)).assertIsDisplayed()
+        await(hasTestTag("cancel-task-retire")).performClick()
+        assertEquals(before, runBlocking { store.state() })
+        queueControl("queue-delete").performClick()
+        await(hasTestTag("confirm-task-retire")).performClick()
+        assertEquals(before.revision + 1, awaitQueue("X", "Z").revision)
+        await(hasText("已删除 2 项任务")).assertIsDisplayed()
+        ui.onNodeWithTag("queue-delete").assertDoesNotExist()
+        runBlocking { store.apply(PlannerCommand.TaskAdd(TaskInput("N"))) }
+        await(hasTestTag("receipt-undo")).performClick()
+        assertEquals(before.queue, awaitQueue("X", "Y", "Z", "W", "N").queue.take(4))
+    }
+
+    @Test fun queueFinishWarnsAboutSeriesAndRecreationAwaitsOriginalReceipt() = runBlocking {
+        val today = java.time.LocalDate.now().toEpochDay()
+        store.apply(PlannerCommand.TaskAdd(TaskInput("X")), PlannerCommand.TaskAdd(TaskInput("Y")),
+            PlannerCommand.TaskAdd(TaskInput("Z")), PlannerCommand.TaskAdd(TaskInput("W", ref = "w")),
+            PlannerCommand.SetSchedule("@w", SchedulePattern.Series(listOf(SeriesSegment(today, 600, "UTC", 30)))))
+        val before = store.state()
+        // Hold only the real post-commit reconciliation. Room publishes its new revision while the
+        // confirmation still belongs to the in-flight ticket, including across activity recreation.
+        val committed = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
+        val api = io.github.nakanomk.stacklife.storage.RoomPlannerApi(store.db, receiptTimeoutMillis = { 60_000L }, afterCommit = {
+            committed.complete(Unit); release.await()
+        })
+        val scenario = ui.activityRule.scenario
+        fun attach() = scenario.onActivity { activity ->
+            activity.setContent { StackLifeApp(viewModel { WorkspaceViewModel(api) }) }
+        }
+        attach(); await(hasTestTag("nav:workspace")).performClick()
+        queueControl("queue-select").performClick(); checkQueue("W"); checkQueue("Y")
+        queueControl("queue-finish").performClick()
+        await(hasText("其中 1 个重复系列将结束", substring = true)).assertIsDisplayed()
+        val confirm = hasTestTag("confirm-task-retire")
+        try {
+            await(confirm).performSemanticsAction(SemanticsActions.OnClick) { press -> press(); press() }
+            withTimeout(8_000) { committed.await() }
+            assertEquals(before.revision + 1, awaitQueue("X", "Z").revision)
+            await(confirm).assertIsNotEnabled()
+            scenario.recreate(); attach()
+            await(confirm).assertIsNotEnabled()
+        } finally { release.complete(Unit) }
+        await(hasText("已完成 2 项任务")).assertIsDisplayed()
+        ui.onNodeWithTag("queue-finish").assertDoesNotExist()
+        assertEquals(before.revision + 1, store.state().revision)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun frameSelectionRejectsMovedMemberThenDeletesOnlyAfterExplicitReselection() {
+        val before = runBlocking {
+            store.apply(PlannerCommand.FrameCreate("F", listOf(TaskInput("A"), TaskInput("B"))), PlannerCommand.TaskAdd(TaskInput("X")))
+            store.state()
+        }
+        val frame = before.frames.single(); val (a, b) = frame.items.map { it.taskId }
+        ui.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(320.dp, 760.dp)) then DeviceConfigurationOverride.FontScale(2f)) {
+                StackLifeApp(viewModel { WorkspaceViewModel(store.api) },
+                    initialDetail = io.github.nakanomk.stacklife.transitions.DetailTarget("frame", frame.id))
+            }
+        }
+        val choose = hasText("选择") and hasClickAction()
+        await(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+        scrollTo(choose); await(choose).performClick()
+        val del = hasText("删除所选") and hasClickAction()
+        await(del).assertIsNotEnabled()
+        await(hasTestTag("selection-all")).performClick()
+        val buttons = listOf(del, hasTestTag("selection-all"), hasText("恢复所选") and hasClickAction(),
+            hasText("取消选择") and hasClickAction()).map {
+            await(it).assertIsDisplayed().assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
+        }
+        for (i in buttons.indices) for (j in i + 1 until buttons.size)
+            assertTrue("Selection buttons overlap at double text size", !buttons[i].overlaps(buttons[j]))
+        await(del).performClick()
+        await(hasText("将删除 2 项任务", substring = true)).assertIsDisplayed()
+        runBlocking { store.apply(PlannerCommand.FrameRestore(frame.id, RestoreMode.SELECTED, listOf(b), before.revision)) }
+        await(hasTestTag("confirm-task-retire")).performClick()
+        ui.waitUntil(8_000) { ui.onAllNodesWithTag("confirm-task-retire").fetchSemanticsNodes().isEmpty() }
+        await(hasText("已选 2 项")).assertIsDisplayed()
+        val stale = hasText("B") and isToggleable()
+        scrollTo(stale); await(stale).assertIsOn()
+        assertEquals(listOf(a), runBlocking { store.state() }.frames.single().items.filter { it.restorable }.map { it.taskId })
+        await(stale).performScrollTo().performTouchInput { click() }
+        await(hasText("已选 1 项")).assertIsDisplayed()
+        await(del).performClick()
+        await(hasText("将删除 1 项任务", substring = true)).assertIsDisplayed()
+        await(hasTestTag("confirm-task-retire")).performClick()
+        await(hasText("已删除 1 项任务")).assertIsDisplayed()
+        ui.onNode(del).assertDoesNotExist()
+        val history = hasTestTag("delete-frame-history")
+        scrollTo(history); await(history).assertIsDisplayed()
+        val after = runBlocking { store.state() }
+        assertEquals(listOf("B", "X"), after.queue.map { it.title })
+        assertEquals(frame.items.map { it.copy(current = null) }, after.frames.single().items)
+    }
+
+    @Test fun referenceRowCannotDeleteItsSnapshotButLiveFrameSourceCanDeleteTask() {
+        val plan = runBlocking {
+            val p = store.proposal(PlannerCommand.TaskAdd(TaskInput("Live", ref = "a")), PlannerCommand.GraphCreate("G", "g"),
+                PlannerCommand.GraphPatch("@g", listOf(GraphEdit.LinkExisting(GraphLink.Task("@a"), ref = "link"))),
+                PlannerCommand.GraphFrame("@g", "@link", "References", ref = "history"),
+                PlannerCommand.FramePush("Owned", listOf("@a"), ref = "owned"))
+            assertTrue(store.api.commit(p.proposalId) is CommitResult.Applied); p
+        }
+        val history = plan.refs.getValue("history"); val owned = plan.refs.getValue("owned"); val a = plan.refs.getValue("a")
+        ui.setContent { StackLifeApp(viewModel { WorkspaceViewModel(store.api) },
+            initialDetail = io.github.nakanomk.stacklife.transitions.DetailTarget("frame", history)) }
+        val link = hasTestTag("frame-source:0")
+        await(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+        scrollTo(link); ui.onNodeWithTag("frame-delete:$a").assertDoesNotExist()
+        await(link).performClick()
+        await(hasText("删除任务") and hasClickAction()).performClick()
+        await(hasText("栈帧保存时的清单仍会保留", substring = true)).assertIsDisplayed()
+        await(hasTestTag("confirm-task-retire")).performClick()
+        await(hasText("已删除 1 项任务")).assertIsDisplayed()
+        scrollTo(link); await(link).assertIsDisplayed()
+        val state = runBlocking { store.state() }
+        assertEquals(0, state.frames.single { it.id == owned }.remaining)
+        assertEquals(GraphLink.Task(a), state.frames.single { it.id == history }.items.single().link)
+    }
+
+    @Test fun frameRowDeletesOnlyItsLiveTaskAndUndoRestoresItInPlace() {
+        val frame = runBlocking {
+            store.apply(PlannerCommand.FrameCreate("F", listOf(TaskInput("A"), TaskInput("B"))))
+            store.state().frames.single()
+        }
+        ui.setContent { StackLifeApp(viewModel { WorkspaceViewModel(store.api) },
+            initialDetail = io.github.nakanomk.stacklife.transitions.DetailTarget("frame", frame.id)) }
+        val b = frame.items.last().taskId
+        val remove = hasTestTag("frame-delete:$b")
+        await(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+        scrollTo(remove); await(remove).performClick()
+        await(hasText("将删除 1 项任务", substring = true)).assertIsDisplayed()
+        await(hasTestTag("confirm-task-retire")).performClick()
+        await(hasText("已删除 1 项任务")).assertIsDisplayed()
+        assertEquals(listOf(true, false), runBlocking { store.state() }.frames.single().items.map { it.restorable })
+        ui.onNode(remove).assertDoesNotExist()
+        await(hasTestTag("receipt-undo")).performClick()
+        scrollTo(remove); await(remove).assertIsDisplayed()
+        assertEquals(frame, runBlocking { store.state() }.frames.single())
     }
 
     @Test fun recreatingDuringSaveConsumesTheOriginalReceipt() = runBlocking {

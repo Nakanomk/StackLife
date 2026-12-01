@@ -43,21 +43,35 @@ internal class ToolProjection(private val grant: Disclosure, private val seen: T
         put("enabled",s.enabled)
         when (val p = s.pattern) {
             is SchedulePattern.Once -> interval(p.interval.startMillis,p.interval.endMillis,zone)
-            is SchedulePattern.Daily -> {
-                put("recurrence","DAILY")
+            is SchedulePattern.Series -> {
+                put("recurrence",if (p.segments.isNotEmpty() && p.segments.all { it.rule.unit == RepeatUnit.DAILY && it.rule.every == 1 }) "DAILY" else "repeating")
                 val rows = p.segments.takeLast(TOOL_PAGE_SIZE)
                 put("segmentCount",p.segments.size)
                 put("latestSegments",buildJsonArray { for (r in rows) add(buildJsonObject {
                     put("fromDate",java.time.LocalDate.ofEpochDay(r.fromDay).toString()); put("minuteOfDay",r.minute)
+                    put("rule",r.rule.wire()); put("anchorDate",java.time.LocalDate.ofEpochDay(r.anchorDay).toString()); put("dateShiftDays",r.dateShiftDays)
                     put("zone",r.zone ?: zone.id); put("durationMinutes",r.minutes)
                     r.endDay?.let { put("throughDate",java.time.LocalDate.ofEpochDay(it).toString()) }
                 }) })
             }
         }
     }
+    private fun RepeatRule.wire() = buildJsonObject {
+        put("unit",unit.name); put("every",every); put("weekdayMask",weekdayMask); monthOrdinal?.let { put("monthOrdinal",it) }
+        putJsonObject("end") { when (val e=end) {
+            RepeatEnd.Never -> put("kind","never"); is RepeatEnd.Count -> { put("kind","count"); put("total",e.total) }
+            is RepeatEnd.Until -> { put("kind","until"); put("date",java.time.LocalDate.ofEpochDay(e.inclusiveDay).toString()) }
+        } }
+    }
+    private fun JsonObjectBuilder.defaults(d: TaskScheduleDefaults) {
+        if (d == neutralDefaults) return
+        putJsonObject("scheduleDefaults") { d.repeat?.let { put("repeat",it.wire()) }; d.reminders?.let { rules ->
+            put("reminderCount",rules.size); put("leadMillis",buildJsonArray { for (r in rules.take(TOOL_PAGE_SIZE)) add((r.time as ReminderWhen.BeforeStart).leadMillis) })
+        } }
+    }
     private fun task(t: QueueTask, zone: ZoneId, kind: String = "task") = buildJsonObject {
         put("kind", kind); id("taskId", t.id, seen.tasks); field("title", t.title); put("minutes", t.minutes)
-        schedule(t.schedule,zone)
+        schedule(t.schedule,zone); defaults(t.scheduleDefaults)
         if (grant.notes) field("notes", t.notes)
     }
     private fun countdown(c: Countdown) = buildJsonObject {
@@ -105,7 +119,7 @@ internal class ToolProjection(private val grant: Disclosure, private val seen: T
                     val live = item.current
                     field("title", live?.title ?: item.title); put("minutes", live?.minutes ?: item.minutes); put("position", item.originalPosition)
                     put("restorable", item.restorable); put("referenceOnly", item.referenceOnly)
-                    schedule(if (live == null) item.schedule else live.schedule, zone)
+                    schedule(if (live == null) item.schedule else live.schedule, zone); defaults(live?.scheduleDefaults ?: item.scheduleDefaults)
                     if (grant.notes) field("notes", live?.notes ?: item.notes)
                 } }
             }
@@ -118,7 +132,7 @@ internal class ToolProjection(private val grant: Disclosure, private val seen: T
                         id("scheduleId",(o.key as OccurrenceKey.Schedule).scheduleId,seen.schedules)
                         o.taskId?.let { id("taskId",it,seen.tasks) }
                         put("occurrenceId",seen.disclose(o.key)); field("title",o.title)
-                        put("daily",o.daily); put("point",o.point); put("completed",o.completed)
+                        put("daily",o.repeatRule?.let { it.unit == RepeatUnit.DAILY && it.every == 1 } == true); o.repeatRule?.let { put("rule",it.wire()) }; put("point",o.point); put("completed",o.completed)
                         interval(o.startMillis,o.endMillis,zone)
                         if (grant.notes) field("notes",o.notes)
                     }
@@ -186,6 +200,7 @@ internal class ToolProjection(private val grant: Disclosure, private val seen: T
                     }
                 } }
             }
+            is PlannerQuery.Upcoming -> error("Upcoming is local to desktop widgets.")
             is PlannerQuery.LinkableEvents, is PlannerQuery.Source -> error("The event picker and source resolver are local-only.")
             is PlannerQuery.Occurrence, is PlannerQuery.Schedule -> error("Read occurrences through a scoped day, week, task or frame.")
             PlannerQuery.Workspace -> error(uiText("The assistant cannot read the entire workspace.", "不允许通过助理读取整个工作台。"))

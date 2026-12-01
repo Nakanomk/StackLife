@@ -20,6 +20,10 @@ interface PlannerApi {
 
 sealed interface PlannerQuery {
     data object Workspace : PlannerQuery
+    data class Upcoming(val asOfMillis: Long, val zone: ZoneId, val cursor: OccurrenceCursor? = null,
+        val direction: PageDirection = PageDirection.FORWARD, val limit: Int = 10) : PlannerQuery {
+        init { require(limit in 1..20) }
+    }
     data object Queue : PlannerQuery
     data class Task(val taskId: String) : PlannerQuery
     data object Frames : PlannerQuery
@@ -47,6 +51,13 @@ sealed interface PlannerQuery {
     }
 }
 
+enum class PageDirection { FORWARD, BACKWARD }
+@kotlinx.serialization.Serializable
+data class OccurrenceCursor(val startMillis: Long, val endMillis: Long, val stableKey: String, val revision: Long)
+fun AgendaOccurrence.cursor(revision: Long) = OccurrenceCursor(startMillis, endMillis, stableKey, revision)
+data class UpcomingPage(val revision: Long, val occurrences: List<AgendaOccurrence>, val hasPrevious: Boolean,
+    val hasNext: Boolean, val nextRefreshMillis: Long?) : QueryResult
+
 sealed interface QueryResult
 
 data class Terms(val terms: List<TermSpec>, val importedSources: Map<String, List<String>> = emptyMap()) : QueryResult
@@ -70,6 +81,7 @@ data class QueueTask(
     val id: String, val title: String, val notes: String, val minutes: Int,
     val schedule: ScheduleSummary? = null,
     val icon: TaskIcon = TaskIcon.AUTO,
+    val scheduleDefaults: TaskScheduleDefaults = TaskScheduleDefaults(),
 )
 
 data class DayPlan(
@@ -109,32 +121,39 @@ data class FrameEntry(
     val occurrenceDay: Long? = null,
     val occurrenceInterval: ExactInterval? = null,
     val icon: TaskIcon = TaskIcon.AUTO,
+    val scheduleDefaults: TaskScheduleDefaults = TaskScheduleDefaults(),
 ) {
     val restorable: Boolean get() = !referenceOnly && current != null
     val link: GraphLink? get() = if (!referenceOnly) null else occurrenceDay?.let { GraphLink.Occurrence(taskId, it) } ?: GraphLink.Task(taskId)
 }
 
 /** A creation ref is batch-local: declare `ref = "a"`, then address it as `@a`. */
-data class TaskInput(val title: String, val notes: String = "", val minutes: Int = 30, val ref: String? = null, val icon: TaskIcon = TaskIcon.TASK)
+data class TaskInput(val title: String, val notes: String = "", val minutes: Int = 30, val ref: String? = null, val icon: TaskIcon = TaskIcon.TASK,
+    val scheduleDefaults: TaskScheduleDefaults = TaskScheduleDefaults())
 
 sealed interface PlannerCommand {
     data class TaskAdd(val task: TaskInput) : PlannerCommand
     data class TaskEdit(val taskId: String, val title: String? = null, val notes: String? = null, val minutes: Int? = null,
-        val expectedFrameId: String? = null, val expectedRevision: Long? = null, val icon: TaskIcon? = null) : PlannerCommand
+        val expectedFrameId: String? = null, val expectedRevision: Long? = null, val icon: TaskIcon? = null,
+        val scheduleDefaults: TaskScheduleDefaults? = null) : PlannerCommand
     data class TaskFinish(val taskId: String) : PlannerCommand
+    data class TaskRemoveSelection(val taskIds: List<String>, val expectedFrameId: String?, val expectedRevision: Long) : PlannerCommand
+    data class QueueFinishSelection(val taskIds: List<String>, val expectedRevision: Long) : PlannerCommand
+    data class PlaceTask(val id: String, val startMillis: Long, val zoneId: String, val durationMillis: Long? = null,
+        val defaultsOverride: TaskScheduleDefaults? = null, val expectedRevision: Long) : PlannerCommand
     data class SetSchedule(val id: String, val pattern: SchedulePattern?, val enabled: Boolean = true,
         val expectedRevision: Long? = null) : PlannerCommand
-    data class SetOccurrenceOverride(val key: OccurrenceKey.Schedule, val scope: EditScope, val interval: ExactInterval? = null,
-        val segment: DailySegment? = null, val expectedRevision: Long? = null) : PlannerCommand
+    data class SetOccurrenceOverride(val key: OccurrenceKey.Schedule, val scope: EditScope, val edit: OccurrenceEdit = OccurrenceEdit.Cancel,
+        val expectedRevision: Long? = null) : PlannerCommand
     data class SetOccurrenceCompletion(val key: OccurrenceKey, val completed: Boolean, val expectedRevision: Long? = null,
         val expectedVersion: Long? = null) : PlannerCommand
     data class SetReminders(val subject: ReminderSubject, val policy: ReminderPolicy, val expectedRevision: Long? = null) : PlannerCommand
     data class TaskRemove(val taskId: String) : PlannerCommand
     data class QueueOrder(val taskIds: List<String>) : PlannerCommand
     data class FrameCreate(val reason: String, val tasks: List<TaskInput>, val ref: String? = null) : PlannerCommand
-    data class FramePush(val reason: String = "", val taskIds: List<String>, val ref: String? = null) : PlannerCommand
+    data class FramePush(val reason: String = "", val taskIds: List<String>, val ref: String? = null, val expectedRevision: Long? = null) : PlannerCommand
     data class FrameAddReason(val frameId: String, val reason: String) : PlannerCommand
-    data class FrameRestore(val frameId: String, val mode: RestoreMode, val taskIds: List<String> = emptyList()) : PlannerCommand
+    data class FrameRestore(val frameId: String, val mode: RestoreMode, val taskIds: List<String> = emptyList(), val expectedRevision: Long? = null) : PlannerCommand
     data class DeleteFrameHistory(val frameIds: List<String>) : PlannerCommand
     data class SetRestorePolicy(val policy: RestorePolicy) : PlannerCommand
     data class KeepRestoredFrames(val keep: Boolean) : PlannerCommand
@@ -179,7 +198,8 @@ sealed interface WorkspaceEffect {
     data class Pushed(val frameId: String, val taskIds: List<String>) : WorkspaceEffect
     data class Restored(val frameId: String, val taskIds: List<String>, val mode: RestoreMode,
         val policy: RestorePolicy, val swapped: Pushed?, val sourceDeleted: Boolean) : WorkspaceEffect
-    data class Removed(val taskId: String) : WorkspaceEffect
+    data class Removed(val taskIds: List<String>, val frameId: String?) : WorkspaceEffect
+    data class FinishedQueueTasks(val taskIds: List<String>) : WorkspaceEffect
     data class DeletedHistory(val frameIds: List<String>) : WorkspaceEffect
 }
 

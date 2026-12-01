@@ -208,9 +208,8 @@ class ReminderRulesEditorTest {
 
     @Test fun editCustomLeadWithWheelsThenRejectDuplicateAndDisableOnlyThisOccurrence() {
         var policy by mutableStateOf(ReminderPolicy(true, emptyList()))
-        val target = ReminderSubject.Occurrence(OccurrenceKey.Schedule("one"))
         ui.setContent { StackLifeTheme { Column(Modifier.verticalScroll(rememberScrollState())) {
-            ReminderRuleFields(target, policy) { policy = it }
+            ReminderRuleFields(policy, allowInherit = true, allowAbsolute = true) { policy = it }
         } } }
         click(R.string.reminder_inherit)
         click(R.string.reminder_add)

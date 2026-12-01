@@ -40,25 +40,34 @@ internal class BatchDraft(private val dao: PlannerDao, courseDao: CourseDao, pri
         if (commands.isEmpty()) invalid(uiText("Select at least one change.", "请至少选择一项更改。"))
         applyCommands(commands)
         val single = commands.singleOrNull()
-        return finish(single is PlannerCommand.TaskRemove || single is PlannerCommand.DeleteFrameHistory ||
+        return finish(single is PlannerCommand.TaskRemove || single is PlannerCommand.TaskFinish || single is PlannerCommand.TaskRemoveSelection || single is PlannerCommand.QueueFinishSelection || single is PlannerCommand.DeleteFrameHistory ||
             single is PlannerCommand.FramePush || single is PlannerCommand.FrameRestore)
     }
 
     private fun applyCommands(commands: List<PlannerCommand>) {
         for (cmd in commands) when (cmd) {
             is PlannerCommand.TaskAdd -> {
-                val row = newTask(cmd.task.title, cmd.task.notes, cmd.task.minutes, cmd.task.ref, frameId = null, cmd.task.icon)
+                val row = newTask(cmd.task.title, cmd.task.notes, cmd.task.minutes, cmd.task.ref, frameId = null, cmd.task.icon, cmd.task.scheduleDefaults)
                 edited[row.id] = row
             }
             is PlannerCommand.TaskEdit -> {
                 checkRevision(cmd.expectedRevision)
-                if (cmd.title == null && cmd.notes == null && cmd.minutes == null && cmd.icon == null) invalid(uiText("Select a task field to edit.", "请选择需要修改的任务字段。"))
+                if (cmd.title == null && cmd.notes == null && cmd.minutes == null && cmd.icon == null && cmd.scheduleDefaults == null) invalid(uiText("Select a task field to edit.", "请选择需要修改的任务字段。"))
                 val row = task(resolve(cmd.taskId, Kind.TASK))
                 if (cmd.expectedFrameId != null && row.frameId != cmd.expectedFrameId)
                     invalid(uiText("This task is no longer in this frame.", "这项任务已不在此栈帧中。"))
-                editTask(row, cmd.title, cmd.notes, cmd.minutes, cmd.icon)
+                editTask(row, cmd.title, cmd.notes, cmd.minutes, cmd.icon, cmd.scheduleDefaults)
             }
-            is PlannerCommand.TaskFinish -> retire(cmd.taskId, Owner.DONE)
+            is PlannerCommand.TaskFinish -> retire(cmd.taskId, Owner.DONE, reportFinish=true)
+            is PlannerCommand.TaskRemoveSelection -> {
+                checkRevision(cmd.expectedRevision); retireSelection(cmd.taskIds,cmd.expectedFrameId,Owner.REMOVED)
+            }
+            is PlannerCommand.QueueFinishSelection -> {
+                checkRevision(cmd.expectedRevision); retireSelection(cmd.taskIds,null,Owner.DONE)
+            }
+            is PlannerCommand.PlaceTask -> {
+                checkRevision(cmd.expectedRevision); agenda.place(cmd,task(resolve(cmd.id, Kind.TASK)))
+            }
             is PlannerCommand.SetSchedule -> {
                 checkRevision(cmd.expectedRevision)
                 agenda.set(resolve(cmd.id, Kind.TASK), cmd.pattern, cmd.enabled)
@@ -89,10 +98,11 @@ internal class BatchDraft(private val dao: PlannerDao, courseDao: CourseDao, pri
                 val frame = newFrame(cmd.reason, FrameSource.MANUAL, cmd.ref)
                 populateFrame(frame, cmd.tasks.size) { index ->
                     val input = cmd.tasks[index]
-                    newTask(input.title, input.notes, input.minutes, input.ref, frame.id, input.icon)
+                    newTask(input.title, input.notes, input.minutes, input.ref, frame.id, input.icon, input.scheduleDefaults)
                 }
             }
             is PlannerCommand.FramePush -> {
+                checkRevision(cmd.expectedRevision)
                 val ids = taskIds(cmd.taskIds)
                 if (ids.isEmpty()) invalid(uiText("Select the tasks to save in a frame.", "请选择需要压栈的任务。"))
                 val frame = newFrame(cmd.reason, FrameSource.PUSH, cmd.ref)
@@ -204,19 +214,20 @@ internal class BatchDraft(private val dao: PlannerDao, courseDao: CourseDao, pri
 
     private fun linkedSource(link: GraphLink): LinkedSource? = when (link) {
         is GraphLink.Task -> findTask(link.taskId)?.takeUnless { it.owner == Owner.REMOVED }?.let { t ->
-            LinkedSource(link, t.title, t.notes, t.minutes, t.owner, t.id, agenda.current(t.id), null, t.frameId, t.queuePosition, t.icon)
+            LinkedSource(link, t.title, t.notes, t.minutes, t.owner, t.id, agenda.current(t.id), null, t.frameId, t.queuePosition, t.icon, t.scheduleDefaultsJson.taskDefaults())
         }
         is GraphLink.Occurrence -> agenda.resolve(link.key())?.let { o ->
             val t = o.taskId?.let(::findTask)
             LinkedSource(link, o.title, o.notes, t?.minutes ?: o.elapsedMinutes(),
-                o.owner, o.taskId, agenda.current(link.scheduleId), o, t?.frameId, t?.queuePosition, o.icon)
+                o.owner, o.taskId, agenda.current(link.scheduleId), o, t?.frameId, t?.queuePosition, o.icon, t?.scheduleDefaultsJson?.taskDefaults() ?: neutralDefaults)
         }
     }
 
-    private fun editTask(row: TaskRow, name: String?, notes: String?, minutes: Int?, icon: TaskIcon?) {
+    private fun editTask(row: TaskRow, name: String?, notes: String?, minutes: Int?, icon: TaskIcon?, defaults: TaskScheduleDefaults? = null) {
         if (row.owner == Owner.REMOVED) invalid(uiText("Removed tasks cannot be edited.", "来源已移除，无法编辑。"))
         val duration = minutes ?: row.minutes
-        edited[row.id] = row.copy(title = title(name ?: row.title, duration), notes = notes ?: row.notes, minutes = duration, icon = icon ?: row.icon)
+        edited[row.id] = row.copy(title = title(name ?: row.title, duration), notes = notes ?: row.notes, minutes = duration, icon = icon ?: row.icon,
+            scheduleDefaultsJson = defaults?.stored() ?: row.scheduleDefaultsJson)
     }
 
     private fun editLinkedSource(link: GraphLink, cmd: GraphEdit.EditNode) {
@@ -227,7 +238,7 @@ internal class BatchDraft(private val dao: PlannerDao, courseDao: CourseDao, pri
 
     private fun completeOccurrence(cmd: PlannerCommand.SetOccurrenceCompletion) {
         val actual = agenda.complete(cmd)
-        if (!actual.daily && actual.taskId != null) setTaskCompletion(task(actual.taskId), cmd.completed)
+        if (!actual.repeating && actual.taskId != null) setTaskCompletion(task(actual.taskId), cmd.completed)
     }
 
     private fun setTaskCompletion(row: TaskRow, completed: Boolean) {
@@ -293,7 +304,7 @@ internal class BatchDraft(private val dao: PlannerDao, courseDao: CourseDao, pri
                 val saved = source.schedule?.let { s -> SavedSchedule(schedule = s,
                     occurrenceInterval = source.occurrence?.let { ExactInterval(it.startMillis, it.endMillis) }) }
                 items.add(FrameItemRow(frame.id, index, id, source.title, source.notes, source.minutes,
-                    saved?.let { snapshotJson.encodeToString(it) }, referenceOnly = true, occurrenceDay = day, icon = source.icon))
+                    saved?.let { snapshotJson.encodeToString(it) }, referenceOnly = true, occurrenceDay = day, icon = source.icon, scheduleDefaultsJson = source.scheduleDefaults.stored()))
             }
         }
         members[frame.id] = owned
@@ -312,11 +323,11 @@ internal class BatchDraft(private val dao: PlannerDao, courseDao: CourseDao, pri
         return raw.trim().ifEmpty { invalid(uiText("Enter a task title.", "任务标题不能为空。")) }
     }
 
-    private fun newTask(raw: String, notes: String, minutes: Int, ref: String?, frameId: String?, icon: TaskIcon): TaskRow {
+    private fun newTask(raw: String, notes: String, minutes: Int, ref: String?, frameId: String?, icon: TaskIcon, defaults: TaskScheduleDefaults = neutralDefaults): TaskRow {
         val id = newId(ref, Kind.TASK)
         return TaskRow(id, title(raw, minutes), notes, minutes,
             if (frameId == null) Owner.QUEUE else Owner.FRAME, frameId,
-            if (frameId == null) append(id) else null, icon = icon)
+            if (frameId == null) append(id) else null, icon = icon, scheduleDefaultsJson = defaults.stored())
     }
 
     private fun newFrame(reason: String, source: FrameSource, ref: String?): FrameRow {
@@ -354,7 +365,7 @@ internal class BatchDraft(private val dao: PlannerDao, courseDao: CourseDao, pri
 
     private fun snapshot(frameId: String, position: Int, row: TaskRow, slot: ScheduleSummary?) {
         items.add(FrameItemRow(frameId, position, row.id, row.title, row.notes, row.minutes,
-            slot?.let { snapshotJson.encodeToString(SavedSchedule(schedule = it)) }, icon = row.icon))
+            slot?.let { snapshotJson.encodeToString(SavedSchedule(schedule = it)) }, icon = row.icon, scheduleDefaultsJson = row.scheduleDefaultsJson))
     }
 
     private fun append(id: String): Int = queue().let { it.add(id); it.lastIndex }
@@ -395,15 +406,41 @@ internal class BatchDraft(private val dao: PlannerDao, courseDao: CourseDao, pri
         return row
     }
 
-    private fun retire(raw: String, owner: Owner) {
+    private fun retire(raw: String, owner: Owner, reportFinish: Boolean = false) {
         val row = activeTask(raw)
-        val position = if (row.owner == Owner.QUEUE) queue().indexOf(row.id).also { queue().removeAt(it) } else null
-        if (owner == Owner.REMOVED) {
-            agenda.clear(row.id)
-            record(WorkspaceEffect.Removed(row.id))
+        retireSelection(listOf(row.id),row.frameId,owner,reportFinish = reportFinish && row.owner == Owner.QUEUE)
+    }
+
+    private fun retireSelection(raw: List<String>, frameId: String?, owner: Owner, reportFinish: Boolean = true) {
+        val ids = taskIds(raw)
+        if (ids.isEmpty()) invalid(uiText("Select at least one task.", "请至少选择一项任务。"))
+        loadTasks(ids)
+        for (id in ids) {
+            val t = task(id)
+            if (t.frameId != frameId || t.owner != if (frameId == null) Owner.QUEUE else Owner.FRAME)
+                invalid(uiText("The selection changed ownership. Nothing was changed.", "所选任务的归属已变更，未更改任何任务。"))
         }
-        edited[row.id] = row.copy(owner = owner, frameId = null, queuePosition = null,
-            completedFromFrame = row.frameId.takeIf { owner == Owner.DONE }, completedFromPosition = position.takeIf { owner == Owner.DONE })
+        agenda.preload(ids)
+        val ordered = ArrayList<String>(ids.size)
+        fun retireAt(id: String, position: Int?) {
+            val row = task(id)
+            if (owner == Owner.REMOVED) agenda.clear(id)
+            edited[id] = row.copy(owner = owner, frameId = null, queuePosition = null,
+                completedFromFrame = frameId.takeIf { owner == Owner.DONE }, completedFromPosition = position.takeIf { owner == Owner.DONE })
+            ordered.add(id)
+        }
+        if (frameId != null) {
+            val source = members.getOrPut(frameId) { dao.restorableIds(frameId) }
+            members[frameId] = source.filter { id -> if (id !in ids) true else { retireAt(id,null); false } }
+        } else {
+            val q = queue(); var keep = 0
+            for (i in q.indices) { val id = q[i]; if (id in ids) retireAt(id,i) else q[keep++] = id }
+            q.subList(keep,q.size).clear()
+        }
+        if (ordered.size != ids.size) invalid(uiText("The selected tasks are no longer available.", "所选任务已不可用。"))
+        val moved = Collections.unmodifiableList(ordered)
+        if (owner == Owner.REMOVED) record(WorkspaceEffect.Removed(moved,frameId))
+        else if (reportFinish) record(WorkspaceEffect.FinishedQueueTasks(moved))
     }
 
     private fun reopen(row: TaskRow) {
@@ -473,6 +510,7 @@ internal class BatchDraft(private val dao: PlannerDao, courseDao: CourseDao, pri
     }
 
     private fun restore(cmd: PlannerCommand.FrameRestore) {
+        checkRevision(cmd.expectedRevision)
         val frameId = resolve(cmd.frameId, Kind.FRAME)
         if (deletedFrames?.contains(frameId) == true) invalid(uiText("This frame has been deleted.", "此栈帧已删除。"))
         val selected = when (cmd.mode) {
@@ -567,11 +605,11 @@ internal class BatchDraft(private val dao: PlannerDao, courseDao: CourseDao, pri
             onboardingVersion = onboardingVersion, keepRestoredFrames = keepRestoredFrames),
             Collections.unmodifiableList(changes), frames, amendedFrames.orEmpty(), inserts, updates, positions, items,
             agendaWrites, courseWrites, graphWrites, countdownWrites, refs, effects?.let(Collections::unmodifiableList).orEmpty(),
-            deletedFrames.orEmpty(), reversible, agendaChanged,
+            deletedFrames.orEmpty(), reversible && effects?.size == 1, agendaChanged,
             countdownWrites?.imagesChanged == true || appearance?.let { it.backgroundIds() != originalAppearance.backgroundIds() } == true)
     }
 
-    private fun TaskRow.snapshot() = if (owner == Owner.REMOVED) null else TaskSnapshot(title, notes, minutes, owner, frameId, queuePosition, icon)
+    private fun TaskRow.snapshot() = if (owner == Owner.REMOVED) null else TaskSnapshot(title, notes, minutes, owner, frameId, queuePosition, icon, scheduleDefaultsJson.taskDefaults())
 
     private fun snapshotFrames() {
         val addressed = buildSet {
@@ -589,7 +627,7 @@ internal class BatchDraft(private val dao: PlannerDao, courseDao: CourseDao, pri
             val saved = savedSchedule()
             val interval = saved?.occurrenceInterval ?: (saved?.schedule?.pattern as? SchedulePattern.Once)?.interval
             return FrameItemSnapshot(taskId, originalPosition, title, notes, minutes, interval?.startMillis, interval?.endMillis,
-                !referenceOnly && available, saved?.schedule, referenceOnly, occurrenceDay, icon)
+                !referenceOnly && available, saved?.schedule, referenceOnly, occurrenceDay, icon, scheduleDefaultsJson.taskDefaults())
         }
         for (id in addressed) {
             val created = newFrames[id]

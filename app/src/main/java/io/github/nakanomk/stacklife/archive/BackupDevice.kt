@@ -14,7 +14,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.*
 
 internal const val DEVICE_MEMBER_LIMIT = 128 * 1024
 
@@ -98,8 +98,8 @@ internal class BackupDevice(private val context: Context, private val dao: Backu
         try { block(snapshot) } finally { snapshot.connection?.fill(0) }
     }
 
-    fun read(preferences: ByteArray?, connection: ByteArray?): IncomingDevice {
-        val prefs = preferences?.let { decodeMember<DevicePreferences>(it, archiveJson) }
+    fun read(preferences: ByteArray?, connection: ByteArray?, version: Int = 2): IncomingDevice {
+        val prefs = preferences?.let { if (version == 1) decodeMember<LegacyDevicePreferences>(it, archiveJson).current() else decodeMember<DevicePreferences>(it, archiveJson) }
         val provider = connection?.let { decodeMember<ProviderMember>(it, providerJson) }
         try {
             provider?.profile?.verified()?.let { profile -> provider.key?.let { ServiceConnection(profile, it) } }
@@ -205,7 +205,12 @@ internal class BackupDevice(private val context: Context, private val dao: Backu
     private suspend fun recoverLocked() {
         val active = row() // failure leaves all encrypted files and the marker intact
         active.pendingPreferences?.let { json ->
-            val journal = archiveJson.decodeFromString<PreferenceJournal>(json)
+            val raw = archiveJson.parseToJsonElement(json).jsonObject
+            val values = raw.getValue("values").jsonObject
+            val journal = if (values.getValue("widgets").jsonArray.any { "weekly" in it.jsonObject }) {
+                val migrated = archiveJson.decodeFromJsonElement<LegacyDevicePreferences>(values).current()
+                archiveJson.decodeFromJsonElement<PreferenceJournal>(JsonObject(raw + ("values" to archiveJson.encodeToJsonElement(migrated))))
+            } else archiveJson.decodeFromJsonElement<PreferenceJournal>(raw)
             val prefs = journal.values
             // Each effect is idempotent. A crash before the acknowledgement repeats the full logical snapshot.
             updates.restorePreferences(prefs.updates)

@@ -82,7 +82,7 @@ internal object ArchiveCodec {
                 remaining -= size
                 members += ArchiveMember(source.name, size, put(source.name, size, crc.value, source.open()))
             }
-            val bytes = archiveJson.encodeToString(ArchiveManifest(1, layout.type.wire, counts, members, true)).encodeToByteArray()
+            val bytes = archiveJson.encodeToString(ArchiveManifest(if (layout.type == ArchiveType.BACKUP) 2 else 1, layout.type.wire, counts, members, true)).encodeToByteArray()
             require(bytes.size <= MANIFEST_BYTES)
             put(MANIFEST, bytes.size.toLong(), CRC32().apply { update(bytes) }.value, bytes.inputStream())
         }
@@ -118,7 +118,7 @@ internal object ArchiveCodec {
                 if (record != null) {
                     val bytes = record.toByteArray(); val text = bytes.decodeToString(throwOnInvalidSequence = true)
                     val result = archiveJson.decodeFromString<ArchiveManifest>(text)
-                    require(result.version == 1 && result.complete && result.contentType == layout.type.wire &&
+                    require((result.version == 1 || result.version == 2 && layout.type == ArchiveType.BACKUP) && result.complete && result.contentType == layout.type.wire &&
                         layout.validCounts(result.counts) && result.members == members && archiveJson.encodeToString(result) == text)
                     val expected = directory.sumOf { 46 + it.name.length } + 22
                     // ZipInputStream accepts missing/truncated central directories. Check both views, including EOF.

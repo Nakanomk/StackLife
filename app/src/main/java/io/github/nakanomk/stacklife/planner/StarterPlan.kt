@@ -33,13 +33,13 @@ internal fun starterPlan(today: LocalDate): List<PlannerCommand> {
             notes = uiText({
                 "1. Open **Workspace → Stack → $frame**. Both packing tasks are in this frame, separate from your queue.\n" +
                     "2. Beside **$battery**, tap **Edit task**, change the duration and tap **Save changes**. Compare the new duration with **When saved** beneath it.\n" +
-                    "3. Tap **Select tasks**, tick just **$battery**, then **Restore selected**. The edited original moves to your queue; your other queue items stay there. The frame keeps its snapshot and has one task left to restore.\n" +
+                    "3. Tap **Select**, tick just **$battery**, then **Restore selected**. The edited original moves to your queue; your other queue items stay there. The frame keeps its snapshot and has one task left to restore.\n" +
                     "4. To clear the example, restore the second task the same way. Use **Remove from queue** on the two restored cards. You can now use **Delete frame history** in the empty frame.\n\n" +
                     "Next time you’re interrupted, use **Push to stack** in the queue to save the whole queue, or **Select → Push selected** to set aside only the tasks you tick."
             }, {
                 "1. 打开**工作台 → 栈 → $frame**。这里的两项装包任务都在帧里，没有占用队列。\n" +
                     "2. 点“$battery”旁的**编辑任务**，改个时长，再点**保存修改**。对照新时长和下方的**保存时的快照**，看看哪一个变了。\n" +
-                    "3. 点**选择恢复**，只勾“$battery”，再点**恢复所选**。改过时长的原任务进了队列，原有队列项仍在；帧里保留快照，还有一项可恢复。\n" +
+                    "3. 点**选择**，只勾“$battery”，再点**恢复所选**。改过时长的原任务进了队列，原有队列项仍在；帧里保留快照，还有一项可恢复。\n" +
                     "4. 要清理示例，用同样的方法恢复第二项，在两张恢复出来的卡片里分别点**移出队列**。帧取空后，可在帧详情点**删除栈帧历史**。\n\n" +
                     "下次被打断时，在队列点**压栈**可以保存整个队列；只想放下几件事，就点**多选**、勾选任务，再点**压入所选**。"
             }),

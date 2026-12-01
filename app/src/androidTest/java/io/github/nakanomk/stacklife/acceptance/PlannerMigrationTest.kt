@@ -8,6 +8,9 @@ import io.github.nakanomk.stacklife.reminders.importReceipts
 import io.github.nakanomk.stacklife.planner.*
 import io.github.nakanomk.stacklife.assistant.ChatDocument
 import io.github.nakanomk.stacklife.assistant.ChatImage
+import io.github.nakanomk.stacklife.assistant.ProposalStatus
+import java.time.LocalDate
+import java.time.ZoneOffset
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import java.util.UUID
@@ -42,6 +45,72 @@ class PlannerMigrationTest {
     private inline fun database(name: String, read: (PlannerDatabase) -> Unit) {
         val db = PlannerDatabase.open(context, name)
         try { read(db) } finally { db.close() }
+    }
+
+    @Test fun version17DailySegmentsMovedKeysAndHistoricalDefaultsSurviveMigrationAndReopen() = runBlocking {
+        val name = "series-v17-${UUID.randomUUID()}.db"
+        val day = LocalDate.of(2026, 9, 7).toEpochDay()
+        val key = OccurrenceKey.Schedule("b", day + 1)
+        val moved = (day + 7) * 86_400_000L + 36_000_000L
+        val legacyKey = """{"type":"schedule","scheduleId":"b","originalDay":${day + 1}}"""
+        val legacySubject = """{"type":"schedule","id":"b"}"""
+        val before = """{"id":"b","pattern":{"type":"daily","segments":[{"fromDay":$day,"minute":420,"zone":"UTC","minutes":20}]}}"""
+        val saved = """{"payloadVersion":1,"schedule":$before}"""
+        val history = """{"status":"APPLIED","changes":[{"entityId":"appearance","before":{"type":"appearance","value":{}},"after":{"type":"appearance","value":{"showNowLine":false}}},{"entityId":"b","before":null,"after":{"type":"series","title":"Saved","schedule":$before,"explicitExceptions":0}}]}"""
+        val historical = ScheduleSummary("b", SchedulePattern.Series(listOf(SeriesSegment(day, 420, "UTC", 20))))
+        val current = ScheduleSummary("b", SchedulePattern.Series(listOf(
+            SeriesSegment(day, 540, "UTC", 30, day + 2), SeriesSegment(day + 3, 600, "UTC", 45, day + 5))))
+        try {
+            // Build the actual exported v17 schema. Wire literals below intentionally do not use the v18 encoders.
+            oldDatabase(name, 17) { old ->
+                old.execSQL("INSERT INTO planner_settings(id,revision,restorePolicy,appearance) VALUES (1,42,'APPEND','{}')")
+                old.execSQL("INSERT INTO frames VALUES ('f','pause',1,'PUSH')")
+                old.execSQL("INSERT INTO tasks(id,title,notes,minutes,owner,queuePosition) VALUES ('q','Waiting','unscheduled',0,'QUEUE',0)")
+                old.execSQL("INSERT INTO tasks(id,title,notes,minutes,owner,frameId,icon) VALUES ('b','Live','now',30,'FRAME','f','PERSON')")
+                old.execSQL("INSERT INTO frame_items(frameId,originalPosition,taskId,title,notes,minutes,scheduleJson,ownedTaskId,icon) VALUES ('f',0,'b','Saved','then',20,?,'b','EVENT')", arrayOf(saved))
+                old.execSQL("INSERT INTO agenda_schedules(id,taskId,enabled,version) VALUES ('b','b',1,39)")
+                old.execSQL("INSERT INTO agenda_schedule_segments VALUES ('b',?,540,'UTC',30,?),('b',?,600,'UTC',45,?)",
+                    arrayOf(day, day + 2, day + 3, day + 5))
+                old.execSQL("INSERT INTO agenda_exceptions VALUES ('b',?,?,?,40)", arrayOf(day + 1, moved, moved + 120_000L))
+                old.execSQL("INSERT INTO agenda_completions VALUES (?)", arrayOf(legacyKey))
+                old.execSQL("INSERT INTO reminder_settings VALUES (?,0,'b')", arrayOf(legacySubject))
+                old.execSQL("INSERT INTO reminder_rules VALUES (?,'early',300000,NULL)", arrayOf(legacySubject))
+                old.execSQL("INSERT INTO reminder_receipts VALUES (?,'early',?,'DELIVERED')", arrayOf<Any>(legacyKey, moved - 300_000L))
+                old.execSQL("INSERT INTO plan_graphs VALUES ('g','Plan')")
+                old.execSQL("INSERT INTO graph_nodes(graphId,id,title,notes,minutes,creationOrder,x,y,linkKey,linkedTaskId) VALUES ('g','n','Saved','',0,0,0,0,?,'b')",
+                    arrayOf("""{"type":"occurrence","scheduleId":"b","originalDate":${day + 1}}"""))
+                old.execSQL("INSERT INTO conversations(id,scope,title,updatedAtMillis,lastMessageId) VALUES (1,'Queue','Old review',1,7)")
+                old.execSQL("INSERT INTO conversation_messages(id,conversationId,role,text,payloadVersion,eventJson) VALUES (7,1,'NOTICE','',1,?)", arrayOf(history))
+            }
+            repeat(2) { database(name) { db ->
+                val api = RoomPlannerApi(db)
+                val ws = api.observe(PlannerQuery.Workspace).first() as Workspace
+                assertEquals(42L, ws.revision)
+                assertEquals(QueueTask("q", "Waiting", "unscheduled", 0), ws.queue.single())
+                val entry = ws.frames.single().items.single()
+                assertEquals(TaskScheduleDefaults(), entry.scheduleDefaults)
+                assertEquals("Saved", entry.title); assertEquals(TaskIcon.EVENT, entry.icon)
+                assertEquals(historical, entry.schedule)
+                assertEquals(QueueTask("b", "Live", "now", 30, current, TaskIcon.PERSON), entry.current)
+                val occurrences = ScheduleReader(db.scheduleDao())
+                val changed = requireNotNull(occurrences.resolve(key, ZoneOffset.UTC))
+                assertEquals(key, changed.key); assertEquals(moved, changed.startMillis)
+                assertEquals(moved + 120_000L, changed.endMillis); assertTrue(changed.completed)
+                val tail = requireNotNull(occurrences.resolve(OccurrenceKey.Schedule("b", day + 5), ZoneOffset.UTC))
+                assertEquals((day + 5) * 86_400_000L + 36_000_000L, tail.startMillis)
+                assertNull(occurrences.resolve(OccurrenceKey.Schedule("b", day + 6), ZoneOffset.UTC))
+                assertEquals(ReminderPolicy(false, listOf(ReminderRule("early", ReminderWhen.BeforeStart(300_000L)))),
+                    db.scheduleDao().policy(ReminderSubject.Schedule("b")))
+                assertEquals(DeliveryStatus.DELIVERED, db.alarmDao().status(key.storageKey(), "early", moved - 300_000L))
+                assertEquals(GraphLink.Occurrence("b", day + 1), db.graphDao().nodes("g").single().link)
+                val event = requireNotNull(db.conversationHistory().observeMessages(1).first().single().event)
+                assertEquals(ProposalStatus.APPLIED, event.status)
+                assertTrue((event.changes.first().before as AppearanceSnapshot).value.showNowLine)
+                assertFalse((event.changes.first().after as AppearanceSnapshot).value.showNowLine)
+                assertEquals(historical, (event.changes.last().after as SeriesSnapshot).schedule)
+                assertFalse((api.observe(PlannerQuery.Settings).first() as PolicyView).appearance.showNowLine)
+            } }
+        } finally { context.deleteDatabase(name) }
     }
 
     @Test fun version14IconsDefaultWithoutChangingTaskSnapshotOrTemplateIdentities() {

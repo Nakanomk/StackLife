@@ -25,11 +25,11 @@
     <string name="about_get_started">Getting started</string>
     <string name="about_guide_intro">Use the guide to choose your pages and set a daily routine. On first use, you can also add practice examples.</string>
     <string name="about_help_workspace">Pause work without losing your place</string>
-    <string name="about_help_workspace_body">When interrupted, push the whole queue or just the tasks you want to set aside. Open the saved frame to edit or restore those tasks.\n\nYou can delete an empty frame in its details. Clear history removes empty frames, not their tasks.</string>
+    <string name="about_help_workspace_body">Push the whole queue to a frame, or use Select to push, finish or delete a group of tasks. Finishing a recurring task here ends its series.\n\nIn a frame, select the tasks to restore or delete. Deleting tasks cancels their schedules and reminders but keeps the saved list. Clear history only removes empty frames.</string>
     <string name="about_help_today">Give a task a time</string>
     <string name="about_help_today_body">Drag a task onto the timeline, or tap it to choose a time. Use zero duration for a point in time. Tap +N to see overlapping events.\n\nChecking a daily event completes only that occurrence. In the schedule editor, add reminders or set a reminder time for one occurrence. If reminders do not arrive, check notification permissions in Settings.</string>
     <string name="about_help_graphs">Work backwards from a goal</string>
-    <string name="about_help_graphs_body">Connect each prerequisite to the goal it helps you reach. Use template nodes for new tasks, or link existing tasks and specific daily occurrences.\n\nAdd to queue creates tasks only for templates. Linked tasks stay in place; a saved frame keeps a read-only snapshot of each link.</string>
+    <string name="about_help_graphs_body">Connect each prerequisite to the goal it helps you reach. Use template nodes for new tasks, or link existing tasks and specific recurring events.\n\nAdd to queue creates tasks only for templates. Linked tasks stay in place; a saved frame keeps a read-only snapshot of each link.</string>
     <string name="about_help_courses">Reserve class times</string>
     <string name="about_help_courses_body">Add classes manually or import your school timetable. Before saving, check the term, first Monday, weeks and periods.\n\nYour classes also appear on Today. Importing again replaces only that school’s classes in the selected term.</string>
     <string name="about_help_countdowns">Keep track of a date</string>

@@ -31,7 +31,7 @@
     <string name="slot_kept_exceptions">Kept individual exceptions: %1$d</string>
     <string name="slot_overlap_notice">This time overlaps %1$d other events.</string>
     <string name="slot_pick_zone">Choose an IANA time zone</string>
-    <string name="slot_choose_shorter">Choose a duration within the wheel range for a daily series.</string>
+    <string name="slot_choose_shorter">Choose a duration within the wheel range for a recurring series.</string>
     <string name="slot_this_completed">Completed this occurrence</string>
     <string name="slot_release_this">Release to change only this occurrence</string>
 </resources>

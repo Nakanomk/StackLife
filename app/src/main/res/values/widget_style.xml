@@ -16,4 +16,10 @@
         <item name="android:minHeight">48dp</item>
         <item name="android:maxLines">1</item>
     </style>
+    <style name="WidgetArrow">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:background">@android:color/transparent</item>
+        <item name="android:tint">@color/widget_accent</item>
+    </style>
 </resources>
