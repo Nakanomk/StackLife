@@ -2,7 +2,7 @@
 
 ## 数据与权限
 
-日程、备注、图片和对话历史保存在设备上。系统云备份与设备迁移已在 [Manifest](../app/src/main/AndroidManifest.xml) 和[数据提取规则](../app/src/main/res/xml/data_extraction_rules.xml) 中关闭。0.11.7 可在「设置 → 备份与恢复」手动导出；卸载前请先保存需要保留的数据。
+日程、备注、图片和对话历史保存在设备上。系统云备份与设备迁移已在 [Manifest](../app/src/main/AndroidManifest.xml) 和[数据提取规则](../app/src/main/res/xml/data_extraction_rules.xml) 中关闭。可在「设置 → 备份与恢复」手动导出；卸载前请先保存需要保留的数据。
 
 手动规划不需要网络。HUB 在线登录会访问校方网站；向外部模型发送消息前可查看接收服务，跨页数据、备注和课程详情需另行选取。模型只能查询或提出更改，确认差异后才由手机写入。API Key 由 Android Keystore 中的密钥加密保存。
 
@@ -14,9 +14,9 @@
 
 打开文件后可重新选分类。先核对各类新增、更新、删除及关联影响，再点确认。已选空分类会清空对应数据；若破坏未选日程、任务归属或有效图链接，整批不写入。确认前数据已变化会重新显示差异。包上限为 128 MiB、255 个数据成员、每类 8,192 条记录。系统授权、闹钟实例、未发送草稿、未确认提案和安装会话不迁移；新设备上的桌面组件需要重新添加。
 
-只想分享主题时，使用外观设置的专用导入／导出。文件只含外观字段和引用的私有壁纸；完整备份不能在这个入口导入。
+0.12.0 导出的完整备份为 v2，也能读取旧版 v1。只想分享主题时，使用外观设置的专用导入／导出。外观包仍为 v1，只含外观字段和引用的私有壁纸；完整备份不能在这个入口导入。
 
-助理加号的「文件」支持有界 UTF-8 文本（TXT、MD、CSV、JSON）。PDF 仅发送到已确认支持该文件协议的服务和模型；自定义兼容地址不默认支持 PDF。选择文件不联网；续聊默认不重发历史附件。
+日程助理的「＋」可选「图片」或「文档」。点旁边的 ⓘ 可查看限制，不会打开选择器。「文档」支持 UTF-8 文本（TXT、MD、CSV、JSON）；PDF 仅发送到已确认支持该文件协议的服务和模型。选择文件不联网，续聊默认不重发历史附件。
 
 ## 应用内更新
 
@@ -38,7 +38,7 @@
 sdkmanager 'platform-tools' 'platforms;android-37.2' 'build-tools;37.0.0'
 ```
 
-使用仓库的 Gradle wrapper，无需另装 Gradle。0.11.7 使用 Gradle 9.6.0、AGP 9.5.0，Java target 为 17；编译和应用版本见 [`app/build.gradle.kts`](../app/build.gradle.kts)。复现公开包时先检出对应标签，普通版不需要联盟 SDK。运行与 [Android CI](../.github/workflows/android-ci.yml) 相同的检查：
+使用仓库的 Gradle wrapper，无需另装 Gradle。0.12.0 使用 Gradle 9.6.0、AGP 9.5.0，Java target 为 17；编译和应用版本见 [`app/build.gradle.kts`](../app/build.gradle.kts)。复现公开包时先检出对应标签，普通版不需要联盟 SDK。运行与 [Android CI](../.github/workflows/android-ci.yml) 相同的检查：
 
 ```sh
 ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assemblePreview
@@ -50,12 +50,12 @@ sdkmanager 'platform-tools' 'platforms;android-37.2' 'build-tools;37.0.0'
 
 版本标签采用 `vX.Y.Z`，须为带注释的标签，指向已推送到 `main` 的源码提交。`X.Y.Z` 对应 `versionName`；标签注释会用作 Release 说明。从 `main` 手动运行[发布工作流](https://github.com/Nakanomk/StackLife/actions/workflows/release.yml)，明确选择 `stable` 或 `beta`。两者使用同一包名、构建变体和签名；渠道只控制发布标记。工作流按标签构建，在独立任务中签名和测试；已存在的同名 Release 不会被覆盖。
 
-本地 `preview` 用本机 debug 签名，CI 的 APK 用 runner 临时签名。可覆盖更新的公开预览包从 [Releases](https://github.com/Nakanomk/StackLife/releases) 下载。`SHA256SUMS` 校验 APK 和 `BUILD-INFO.json` 的文件内容；`BUILD-INFO.json` 记录源码提交、标签和 Actions 运行链接。
+本地 `preview` 用本机 debug 签名，CI 构建阶段用 runner 临时签名。可覆盖更新的公开包从 [Releases](https://github.com/Nakanomk/StackLife/releases) 下载。`SHA256SUMS` 校验 APK 和 `BUILD-INFO.json` 的文件内容；`BUILD-INFO.json` 记录源码提交、标签和 Actions 运行链接。
 
 用 Android build-tools 检查 APK 的签名，例如：
 
 ```sh
-apksigner verify --verbose --print-certs StackLife-0.11.7-preview.apk
+apksigner verify --verbose --print-certs StackLife-0.12.0-preview.apk
 ```
 
 签名者应只有一个，证书 SHA-256 为 `6a51915f4e57205dfd4e5f1bee5bac6c14434e7bdaa2050c165975a512b758d9`。这是证书指纹，APK 文件的摘要随版本变化。

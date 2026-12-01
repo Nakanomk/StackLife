@@ -4,9 +4,9 @@ StackLife 是为 Android 手机设计的离线日程工具。用队列决定先�
 
 [![Android 8.0 及以上](https://img.shields.io/badge/Android-8.0%2B-356345)](app/build.gradle.kts) [![GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE) [![Android CI](https://github.com/Nakanomk/StackLife/actions/workflows/android-ci.yml/badge.svg?branch=main)](https://github.com/Nakanomk/StackLife/actions/workflows/android-ci.yml)
 
-## [下载 Android APK · 0.11.7 预发布](https://github.com/Nakanomk/StackLife/releases/download/v0.11.7/StackLife-0.11.7-preview.apk)
+## [下载 Android APK](https://github.com/Nakanomk/StackLife/releases)
 
-[本版更新说明](https://github.com/Nakanomk/StackLife/releases/tag/v0.11.7) · [历史版本](https://github.com/Nakanomk/StackLife/releases)
+[0.12.0 更新说明](docs/roadmap.md#v0120-待排规则整批操作与桌面时间线) · [从源码构建](#从源码构建)
 
 ## 初次使用
 
@@ -33,13 +33,13 @@ StackLife 是为 Android 手机设计的离线日程工具。用队列决定先�
 
 ## 基本功能
 
-- **工作台**：**按照「队列」和「栈」存储任务**。手头有事情，就将当前的任务清单压栈，恢复时即可移回原任务。
-- **今天**：**在时间轴拖放安排任务**，或切到事件列表查看空档。支持单次、重复和重叠日程，可按某一次调整时间与提醒。
+- **工作台**：队列按优先级排列。可多选压栈、完成或删除，再一次撤回整批操作。恢复栈帧会移回原任务；删除帧内任务仍保留当时的保存清单。
+- **今天**：在时间轴上拖放待排任务，或从事件列表选择空档。任务可先设好时长、重复和提醒，安排时间后才开始提醒；重复日程可只调整其中一次。
 - **课表**：**一个支持液态玻璃的课表实现**。支持手动录课，或从学校教务网页、导出的周表 JSON 导入。
 - **流程图**：在规划一个长线、复杂、环节之间存在先后顺序并且有多个支路的任务时，**可以通过绘制流程图一键生成可以顺序执行的时间清单**。点击节点右侧的「→」选择后继，也可拖动连线。节点可以用模板或引用已有任务；选定目标后，预览它和前置步骤的顺序，再加入队列或另存栈帧。
 - **倒数日**：置顶将来的日期，或从过去的日期累计天数。在课次或已排事件的详情点「添加倒数日」，可用这一次的名称和开始日期创建独立记录；改期或删除原日程不影响它。
-
-- **细节**：事件的笔记支持 Markdown 和图片；动画丝滑流畅；要做的操作可以使用日程助理快速安排。此外，**本项目高度可自定义化**。如果对某部分外观不满意，几乎一定可以在设置中找到相关配置。
+- **桌面小组件**：从「设置 → 通用 → 桌面小组件」添加概览、周课表或时间线。时间线可跨日查看进行中和接下来的事件，点一行打开对应日程。
+- **笔记与助理**：笔记支持 Markdown 和图片。日程助理可接收图片和文档；点附件菜单中的 ⓘ 可查看限制。助理提出的日程修改须由你核对并确认。
 
 ## 从源码构建
 
