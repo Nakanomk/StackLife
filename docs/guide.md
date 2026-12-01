@@ -26,7 +26,9 @@
 
 ## 验证范围
 
-[发布工作流](../.github/workflows/release.yml) 在 API 37 模拟器上离线安装签名 APK，跳过首次引导，强停并重新打开，检查是否回到「今天」。真机帧耗时按版本单独测量：0.10.17 曾出现打开卡片耗时回退；[0.10.18 在 PLR110 上的分项结果](roadmap.md#v01018-真机帧预算)列出了改善和仍超出预算的场景。
+[发布工作流](../.github/workflows/release.yml) 在 API 37 模拟器上离线安装签名 APK，跳过首次引导，强停后重新打开「今天」。0.12.0 开发期间，PLR110 在 120 Hz 下的任务卡返回、助理收起和打开设置仍有场景超出帧预算；最后一轮控件调整后未复测。历史测量条件和结果见[路线图](roadmap.md#v01018-真机帧预算)。
+
+桌面小组件使用标准 Android 接口。AOSP 启动器实测可固定三种组件；在 PLR110（ColorOS 16.1）测试时，桌面未弹出固定确认框。遇到这种情况，可从启动器的小组件列表查找 StackLife。本版不提供 ColorOS 专有卡片。
 
 本人 HUB 在线登录、真实外部 BYOK 调用尚未验收。普通版使用 Compose 转场，不含联盟 SharedView Kit；SDK 分发授权和支持设备上的系统转场尚未核实。低于 API 33 时使用实色材质。
 
@@ -50,7 +52,7 @@ sdkmanager 'platform-tools' 'platforms;android-37.2' 'build-tools;37.0.0'
 
 版本标签采用 `vX.Y.Z`，须为带注释的标签，指向已推送到 `main` 的源码提交。`X.Y.Z` 对应 `versionName`；标签注释会用作 Release 说明。从 `main` 手动运行[发布工作流](https://github.com/Nakanomk/StackLife/actions/workflows/release.yml)，明确选择 `stable` 或 `beta`。两者使用同一包名、构建变体和签名；渠道只控制发布标记。工作流按标签构建，在独立任务中签名和测试；已存在的同名 Release 不会被覆盖。
 
-本地 `preview` 用本机 debug 签名，CI 构建阶段用 runner 临时签名。可覆盖更新的公开包从 [Releases](https://github.com/Nakanomk/StackLife/releases) 下载。`SHA256SUMS` 校验 APK 和 `BUILD-INFO.json` 的文件内容；`BUILD-INFO.json` 记录源码提交、标签和 Actions 运行链接。
+本地 `preview` 用本机 debug 签名，CI 构建阶段用 runner 临时签名。可覆盖更新的 APK 从 [Releases](https://github.com/Nakanomk/StackLife/releases) 下载。正式版和测试版的文件名都以 `-preview.apk` 结尾，渠道以 Release 标记为准。`SHA256SUMS` 校验 APK 和 `BUILD-INFO.json` 的文件内容；`BUILD-INFO.json` 记录源码提交、标签和 Actions 运行链接。
 
 用 Android build-tools 检查 APK 的签名，例如：
 
