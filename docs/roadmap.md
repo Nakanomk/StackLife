@@ -4,7 +4,7 @@ StackLife 是用 Kotlin + Jetpack Compose 开发的、手机优先的原生 Andr
 
 **项目许可：** StackLife 采用 [GNU 通用公共许可证第 3 版或任何后续版本](../LICENSE)（`GPL-3.0-or-later`）。第三方代码与资源保留[各自的许可和署名](../app/src/main/assets/licenses/)。
 
-**当前版本：[v0.12.0（44）](#v0120-待排规则整批操作与桌面时间线)，Room v18。** [首次使用示例](#v0110-首次使用示例)只由新用户在引导中确认创建，升级不填充日程。M1–M6 是历史契约；排程与图节点的基础规则见[排程与链接升级](#v01012-排程链接倒数日与外观)。普通包不含联盟 SDK。
+**当前版本：[v0.12.0（45）](#v0120-待排规则整批操作与桌面时间线)，Room v18。** [首次使用示例](#v0110-首次使用示例)只由新用户在引导中确认创建，升级不填充日程。M1–M6 是历史契约；排程与图节点的基础规则见[排程与链接升级](#v01012-排程链接倒数日与外观)。普通包不含联盟 SDK。
 
 ## 起点与产品决定
 
@@ -138,18 +138,18 @@ interface PlannerApi {
 
 运行时 HTTP 为 [OkHttp 5.5.1](https://github.com/lysine-dev/okhttp/tree/parent-5.5.1) 和 [Okio 3.18.1](https://github.com/lysine-dev/okio/tree/parent-3.18.1)，两者发布标签的 Apache-2.0 完整许可一并放在 APK 的 `assets/licenses/OkHttp-Okio-Apache-2.0.txt`。`MockWebServer` 和测试 TLS 证书仅在测试包。
 
-**仅两种模型工具。** `planner_query` 限定类型、范围、字段，可查当前队列、帧/清单、图/目标次序、某天占位、某学期/周课表及普通设置；只读本轮获准范围。`planner_propose` 传一次有序命令数组。下表 `kind` 也是 UI 命令的序列化名。不提供 raw SQL、任意 URL/文件、脚本执行、任意 UI 点击或确认按钮；隐私、连接配置、认证、系统选文件都要显式用户操作。
+**仅两种模型工具。** `planner_query` 按本条消息选定的范围和字段分页；`planning_context` 读取同一修订的 1–7 个民用日。`planner_propose` 创建有序方案，或用 `baseVersion` 与原输入步骤的索引修改已有方案。不提供 raw SQL、任意 URL/文件、脚本执行、任意 UI 点击或确认按钮；隐私、连接配置、认证、系统选文件都要显式用户操作。
 
 |领域|写命令与关键输入|
 |---|---|
 |队列 / 栈|`task_add`（每项一条，可成批）、`task_edit`、`task_finish`、`task_remove`、`queue_order`（当前完整 ID 排列）；`frame_create(reason, tasks)`、`frame_push(taskIds, reason?)`、`frame_add_reason(frameId, reason)`、`frame_restore(frameId, mode, taskIds)`。`mode=all/selected`；是否切换队列由本机偏好决定。|
 |DAG|`graph_create`、`graph_patch`（按 ID 增改删节点、位置、边）、`graph_remove`、`graph_frame(graphId, goalId, reason)`。新实体可声明批内唯一 `ref`；`graph_frame` 还可声明新帧 `ref` 和 `taskRefs`（图节点 → 新任务别名），让「生成 → 选取 → 排程」不猜数据库 ID。|
-|日程 / 课表|`slot_set(taskId, start, durationMinutes)` 新排、移动或调整结束，开始须带 offset；`slot_clear(taskId)`。`manual_course_add` 按学期、周集合与节次提议手动课程；`course_import(draftId)` 必须使用用户核对的本地草稿；`term_remove(termId)` 仅移除 HUB 来源。|
+|日程 / 课表|`auto_schedule` 在用户给定的窗口中找连续空档；`set_schedule` 新排或改排，`set_occurrence_override` 按 THIS/FOLLOWING/ALL 修改发生项。`manual_course_add` 按学期、周集合与节次提议手动课程；`course_import(draftId)` 使用已核对的本地草稿。|
 |外观 / 偏好|`prefs_set`、`prefs_reset` 只接受已公开的外观/交互字段与合法值；重设只动所选组。配置凭据或扩大披露范围不能走模型授权捷径。|
 
-**数据披露。** 配置时显示接收服务与默认范围。默认仅读当前页的任务标题、顺序、时段和必要 ID；课表默认只给忙碌时段。跨页、备注、压栈原因、课程名/地点须显式选取。改范围只影响下一次主动发送，不沿用旧对话上下文。整库、原始课表、Cookie 不发送；BYOK 仅作鉴权头，不进提示词或工具结果。课程名、备注和模型输出都是不可信文本。关闭对话取消在途请求。发送过的文字、回复和变更摘要留在本机；历史不保存草稿、密钥、原始工具调用或可执行提案，浏览不会把历史发给模型。
+**数据披露。** 发送动作标明接收服务与范围。默认可按需查询全部业务页，包括笔记、栈帧原因及课程名/地点；可在发送前收窄。数据分页投影，每条消息只授予实际披露的实体与发生项能力。改变范围不转发旧对话。整库、原始课表、Cookie 不发送；BYOK 仅作鉴权头。课程名、备注和模型输出都是不可信文本。关闭对话取消在途请求。历史只存已发送文字、所选附件和不可执行的差异，浏览不联网。
 
-**谁能提交。** 纯查询直接答。每轮所有写操作合为**一张差异卡**，列项目名、顺序、旧 → 新时间、实际生成的节点/边/帧或受影响设置。模型没有 `commit` 工具；只有用户点一次「应用这些更改」，手机才消费对应本地提案，收到事务回执才说「已应用」。校验失败、重名歧义、空结果、协议不兼容、401、限流、超时、取消均给具体反馈，不写业务项。每条消息最多四次只读往返，写提案返回即停；不运行自主后台 Agent。
+**谁能提交。** 只读答复明确未写入。方案列出顺序、时间、未排原因、假设及具体前后差异；局部修订保留未指定步骤。每条主动消息最多八次只读查询、九次 HTTP 请求、120 秒，收到写提案即停。模型没有 `commit`。用户针对当前版本点「应用这些更改」，本机才消费绑定的提案，收到事务回执才报成功。默认每次再次确认；关闭后只省略普通变更的额外确认。过期须以新事实重新预览，不自动重提或提交。
 
 **使用。** 「设置 → 模型服务配置」可选 [DeepSeek](https://api-docs.deepseek.com/guides/tool_calls/)、[Claude](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk)、[GPT](https://developers.openai.com/api/docs/models/gpt-5.4-mini) 或自定义。预设填入官方 API 地址和可编辑的模型，用户填写 API Key，不是登录聊天软件账号。选择和保存均不联网，切换服务不携带未保存的密钥。点输入栏左侧的「历史对话」按最近消息浏览，未配置服务或重启后也可读；详情可删除整段，不能重放提案。每次最多接受一个工具调用；课程来源页只能问已保存数据，核对完成的差异页才可生成本地草稿 ID。模型要写日程仍须逐次确认差异，失效提案须重新预览。
 
@@ -595,6 +595,7 @@ API 37 的实际 Launcher3 桌面上，两种组件重启后均保留，分别�
 - **时间轴与返回**：新配置默认显示当前时间的箭头和标签，隐藏横线，已有的显式开关不变。从待排任务等入口返回时使用实际托盘或父卡材质。固定尺寸的玻璃镜片可复用，后方内容仍实时更新。本版最终控件未复测固定真机 120 Hz 帧预算。
 - **导航与操作**：MD3 页面不再用独立深色条衬托标题或课表日期，减少透明度和高对比模式仍保留不透明保护。普通窗口下，纯图标贴底导航高 56 dp，触控高度至少 48 dp。液态玻璃下，引导、编辑页、图画布、诊断及聊天「新消息」的按钮各有独立玻璃表面。
 - **助理与弹窗**：附件菜单只显示「图片」「文档」及各自图标。点名称打开系统选择器；点 ⓘ 查看该类附件的限制，返回仍可选择。外观分享和备份确认沿用应用弹窗，密钥风险仍直接显示。
+- **日程助理（构建 45）。** 明示发送范围；在指定窗口内按队列或指定顺序排程。原输入步骤可局部修订，未排项可单独重试。沿用本仓抽屉、差异卡及本机审批；机制参考 [smolagents 计划暂停（Apache-2.0）](https://github.com/huggingface/smolagents/blob/9c2cdc725b9c78e2d7778d5b513cb44a70b33154/examples/plan_customization/plan_customization.py)、[Pydantic AI 延迟审批（MIT）](https://github.com/pydantic/pydantic-ai/blob/a36f5ad2ac9348e07ba5a6ee5dd8a5cd3060dba3/docs/deferred-tools.md)、[Temporal Cortex 忙段合并（MIT/Apache-2.0）](https://github.com/temporal-cortex/core/blob/1d93942fb47f877e07d3130353e4a05896c9c306/crates/truth-engine/src/freebusy.rs)及 [Goose 会话权限（Apache-2.0）](https://github.com/aaif-goose/goose/blob/022d2b0e9bec7a82f431db739789a68670d9f593/documentation/docs/guides/managing-tools/goose-permissions.md)。只借行为，不引入外部运行时。
 - **升级与备份**：Room 17 升至 18，保留旧每日系列、例外和完成键。完整备份与聊天历史写入 v2，可读取 v1、v2；外观包仍为 v1。打开历史不会恢复旧提案的提交权限。
 
 ### 历史里程碑验收用例（M1–M6）
