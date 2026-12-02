@@ -4,7 +4,9 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.KeyCharacterMap
 import android.view.accessibility.AccessibilityNodeInfo
@@ -29,12 +31,16 @@ class AppearanceBenchmark(private val glass: Boolean) {
     companion object {
         @JvmStatic @Parameterized.Parameters(name = "glass={0}") fun modes() = listOf(false, true)
         private const val TARGET = "io.github.nakanomk.stacklife.bench"
+        private const val COMPONENT = "$TARGET/io.github.nakanomk.stacklife.MainActivity"
+        private val activityLayer = Regex("""(?:TX - |VRI-)?${Regex.escape(COMPONENT)}#(\d+)""")
         private const val EDIT_SAMPLE = "0900 0930\n1015 1100\n1300 1345\n1500 1530"
         private val imeWindow = By.Window.type(AccessibilityWindowInfo.TYPE_INPUT_METHOD)
         private val firstTask: AccessibilityNodeInfo.() -> Boolean = { text?.contains("基准任务 01") == true }
     }
     @get:Rule val rule = MacrobenchmarkRule()
     private lateinit var targetResources: Resources
+    private lateinit var planTitle: String
+    private var mainWindow = -1
     private fun appString(name: String) = targetResources.getString(targetResources.getIdentifier(name, "string", TARGET))
     private val automation get() = InstrumentationRegistry.getInstrumentation().getUiAutomation(Configurator.getInstance().uiAutomationFlags)
     private val oldIdleTimeout = Configurator.getInstance().waitForIdleTimeout
@@ -74,13 +80,45 @@ class AppearanceBenchmark(private val glass: Boolean) {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
         })) { "Text action rejected by $viewIdResourceName" }
     }
-    private fun seedFixture(): Locale {
+    private fun seedFixture(scene: String?): Locale {
         val resolver = InstrumentationRegistry.getInstrumentation().context.contentResolver
-        val receipt = resolver.call("$TARGET.fixture", "seed", glass.toString(), null)?.getString("receipt")
+        val method = when (scene) { "assistantPlanBrowse" -> "seedAssistantPlan"; null -> "seed"; else -> "seedAssistant" }
+        val seeded = requireNotNull(resolver.call("$TARGET.fixture", method, glass.toString(), null))
+        val receipt = seeded.getString("receipt")
+        if (method == "seedAssistantPlan") planTitle = requireNotNull(seeded.getString("planTitle"))
         val locale = checkNotNull(Regex("""30:5:$glass:([A-Za-z0-9-]+)""").matchEntire(receipt.orEmpty())) {
             "Invalid .bench fixture receipt (expected 30/5/$glass): $receipt"
         }.groupValues[1]
         return Locale.forLanguageTag(locale)
+    }
+    private fun AccessibilityNodeInfo.activate() {
+        check(packageName?.toString() == TARGET && isVisibleToUser && isEnabled && isClickable &&
+            performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not activate $viewIdResourceName in $TARGET" }
+    }
+    private fun UiDevice.modal(label: String, match: AccessibilityNodeInfo.() -> Boolean) =
+        await(label) { windowId != mainWindow && match() }
+
+    private fun AccessibilityNodeInfo.clickableAncestor() = generateSequence(this) { it.parent }
+        .first { it.isClickable && it.isEnabled }
+
+    private fun UiDevice.launchAssistantFixture() {
+        // Do not block on OEM activity/idle instrumentation. Only the explicit .bench foreground is accepted.
+        executeShellCommand("am start -n $COMPONENT")
+        check(wait({ activeRoot() != null }, 8_000)) { "$TARGET did not enter the foreground" }
+    }
+
+    private fun UiDevice.recordMainLayers(scene: String, iteration: Int) {
+        tag("queue"); tag("assistant-input"); awaitIme(false)
+        val ids = ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand("dumpsys -t 3 SurfaceFlinger --list"))
+            .bufferedReader().useLines { lines -> lines.mapNotNull { line ->
+                val name = line.trim().removePrefix("RequestedLayerState{").removeSuffix("}").substringBefore(" parentId=")
+                activityLayer.matchEntire(name)?.groupValues?.get(1)
+            }.toSet() }
+        check(ids.isNotEmpty()) { "No idle .bench Activity layer IDs; cannot label modal frames" }
+        val material = if (glass) "glass" else "solid"
+        InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
+            putString("stacklife_layers", "$scene:$material:$iteration:${ids.joinToString(",")}")
+        })
     }
     private fun UiDevice.awaitIme(visible: Boolean) {
         check(wait({ device -> device.hasWindow(imeWindow) == visible }, 8_000)) { "Expected IME window visible=$visible" }
@@ -100,9 +138,10 @@ class AppearanceBenchmark(private val glass: Boolean) {
         tag("queue")
     }
 
-    private fun measure(assistant: Boolean = false, restart: Boolean = false, reset: UiDevice.() -> Unit = {},
+    private fun measure(assistant: Boolean = false, restart: Boolean = false, scene: String? = null, reset: UiDevice.() -> Unit = {},
         prepare: UiDevice.() -> Unit = {}, action: UiDevice.() -> Unit) {
         var seeded = false
+        var iteration = 0
         val activity = Intent().setClassName(TARGET, "io.github.nakanomk.stacklife.MainActivity")
         rule.measureRepeated(packageName = TARGET, metrics = listOf(FrameTimingMetric()), compilationMode = CompilationMode.Full(), iterations = 5,
             setupBlock = {
@@ -110,8 +149,8 @@ class AppearanceBenchmark(private val glass: Boolean) {
                 if (!seeded) {
                     // A force-stopped package may not expose its provider to another app.
                     // Launch it explicitly before the signed call; restart below with the seeded preferences.
-                    startActivityAndWait(activity)
-                    val locale = seedFixture()
+                    if (scene == null) startActivityAndWait(activity) else device.launchAssistantFixture()
+                    val locale = seedFixture(scene)
                     val target = InstrumentationRegistry.getInstrumentation().context.createPackageContext(TARGET, 0)
                     targetResources = target.createConfigurationContext(Configuration().apply {
                         setLocale(locale)
@@ -120,7 +159,7 @@ class AppearanceBenchmark(private val glass: Boolean) {
                 }
                 if (launch) {
                     killProcess()
-                    startActivityAndWait(activity)
+                    if (scene == null) startActivityAndWait(activity) else device.launchAssistantFixture()
                 } else {
                     device.reset()
                     // A measured edit leaves the IME up; reset on the same activity outside the trace.
@@ -135,6 +174,23 @@ class AppearanceBenchmark(private val glass: Boolean) {
                     check(generateSequence(input) { it.parent }.any { it.stateDescription?.toString() == expected }) {
                         "Assistant composer is not using the requested material: $expected"
                     }
+                }
+                if (scene != null) {
+                    mainWindow = device.tag("assistant-input").windowId
+                    if (iteration == 0) {
+                        // Exercise the identical transition and data once outside all five measured traces.
+                        device.prepare(); device.action()
+                        if (restart) {
+                            // The offline entry consumes its editor session. Start the timed samples
+                            // with a clean Activity; wait for the seeded surface before capturing.
+                            killProcess()
+                            device.launchAssistantFixture()
+                            device.tag("queue"); device.await("first task", firstTask)
+                            mainWindow = device.tag("assistant-input").windowId
+                            device.settle("navigation-capsule")
+                        } else device.reset()
+                    }
+                    device.recordMainLayers(scene, iteration++)
                 }
                 device.prepare()
             }, measureBlock = { action(device) })
@@ -237,30 +293,79 @@ class AppearanceBenchmark(private val glass: Boolean) {
         }
     }
 
+    private fun UiDevice.panelSender() = tag("assistant-send") { refresh() && isEnabled }
+
     private fun UiDevice.preparePanel() {
-        tag("assistant-input").replaceText("09:00 09:30")
-        tag("assistant-send") { isEnabled }
+        val sample = "offline fixture"
+        if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+        tag("assistant-input") { isEditable }.replaceText(sample)
+        var observed: String? = null
+        check(wait({
+            val field = activeRoot()?.find { viewIdResourceName == "assistant-input" && isEditable }
+            observed = field?.takeIf { it.refresh() }?.text?.toString()
+            observed?.contains(sample) == true
+        }, 4_000)) { "Prepared text did not reach the .bench editor (visible text length: ${observed?.length})" }
         awaitIme(false)
+        panelSender()
     }
     private fun UiDevice.openPanel() {
         val offline = appString("assistant_not_connected")
-        tap(tag("assistant-send") { isEnabled })
-        await(offline) { text?.toString() == offline }
-        automation.waitForIdle(500, 5_000)
+        panelSender().activate()
+        modal(offline) { text?.toString() == offline }
+        settle(offline) { windowId != mainWindow && text?.toString() == offline }
     }
     private fun UiDevice.closePanel() {
         val offline = appString("assistant_not_connected")
         pressBack()
         awaitGone(offline, 6_000) { text?.toString() == offline }
-        tag("assistant-input"); tag("assistant-send") { !isEnabled }
-        tag("navigation-capsule"); tag("queue")
-        automation.waitForIdle(500, 5_000)
+        tag("assistant-input"); tag("navigation-capsule"); tag("queue")
+        settle("navigation-capsule")
     }
 
-    @Test fun assistantPanelOpen() = measure(assistant = true, reset = { closePanel() }, prepare = { preparePanel() }) {
+    private fun UiDevice.settle(label: String, match: AccessibilityNodeInfo.() -> Boolean = { viewIdResourceName == label }) {
+        // Wait only for this visible scene; unrelated ticking windows are not an idle criterion.
+        var last: Rect? = null
+        var since = SystemClock.uptimeMillis()
+        check(wait({
+            val rect = activeRoot()?.find(match)?.bounds
+            val now = SystemClock.uptimeMillis()
+            if (rect != last) { last = rect; since = now }
+            rect != null && now - since >= 350
+        }, 5_000)) { "Unsettled $label in $TARGET" }
+    }
+
+    @Test fun assistantPanelOpen() = measure(assistant = true, restart = true, scene = "assistantPanelOpen", prepare = { preparePanel() }) {
         openPanel()
     }
-    @Test fun assistantPanelClose() = measure(assistant = true, prepare = { preparePanel(); openPanel() }) {
+    @Test fun assistantPanelClose() = measure(assistant = true, restart = true, scene = "assistantPanelClose", prepare = { preparePanel(); openPanel() }) {
         closePanel()
+    }
+    @Test fun assistantPlanBrowse() = measure(assistant = true, scene = "assistantPlanBrowse", reset = {
+        val back = appString("assistant_back_to_history")
+        modal(back) { contentDescription?.toString() == back }.clickableAncestor().activate()
+        modal(planTitle) { text?.contains(planTitle) == true }; pressBack()
+        tag("assistant-input"); settle("navigation-capsule")
+    }, prepare = {
+        tag("assistant-history").activate()
+        modal(planTitle) { text?.contains(planTitle) == true }
+        val expand = appString("ui_sheet_fullscreen")
+        val collapse = appString("ui_sheet_collapse")
+        val close = appString("ui_close_panel")
+        val labels = setOf(expand, collapse, close)
+        val handle = modal("history sheet handle") { contentDescription?.toString() in labels }
+        if (handle.contentDescription?.toString() == expand) {
+            handle.clickableAncestor().activate()
+            modal(collapse) { contentDescription?.toString() == collapse }
+        }
+        settle(planTitle) { windowId != mainWindow && text?.contains(planTitle) == true }
+    }) {
+        modal(planTitle) { text?.contains(planTitle) == true }.clickableAncestor().activate()
+        val heading = appString("chat_discarded")
+        val preview = modal("read-only preview") { text?.toString() == heading }
+        val list = generateSequence(preview) { it.parent }.first { it.isScrollable }
+        check(list.packageName?.toString() == TARGET && list.windowId != mainWindow &&
+            list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) { "The saved plan did not accept a forward scroll" }
+        awaitGone("preview heading after scroll", 4_000) { text?.toString() == heading }
+        settle("visible scheduled task after scroll") { windowId != mainWindow && text?.contains("基准任务") == true }
     }
 }

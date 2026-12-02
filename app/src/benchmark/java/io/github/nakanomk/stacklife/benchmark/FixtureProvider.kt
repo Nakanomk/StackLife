@@ -10,6 +10,8 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.Process
 import io.github.nakanomk.stacklife.StackLifeApplication
+import io.github.nakanomk.stacklife.assistant.ChatEvent
+import io.github.nakanomk.stacklife.assistant.ProposalStatus
 import io.github.nakanomk.stacklife.courses.*
 import io.github.nakanomk.stacklife.i18n.AppLocales
 import io.github.nakanomk.stacklife.planner.*
@@ -42,12 +44,13 @@ class FixtureProvider : ContentProvider() {
                 throw SecurityException("Fixture requires the signed benchmark runner")
             }
         }
-        require(method == "seed") { "Unknown fixture method: $method" }
+        require(app.packageName == "io.github.nakanomk.stacklife.bench")
+        require(method in setOf("seed", "seedAssistant", "seedAssistantPlan")) { "Unknown fixture method: $method" }
         val glass = requireNotNull(arg?.toBooleanStrictOrNull()) { "Expected glass argument true or false" }
-        return runBlocking(Dispatchers.IO) { withTimeout(25_000) { seed(app, glass) } }
+        return runBlocking(Dispatchers.IO) { withTimeout(25_000) { seed(app, glass, method) } }
     }
 
-    private suspend fun seed(app: StackLifeApplication, glass: Boolean): Bundle {
+    private suspend fun seed(app: StackLifeApplication, glass: Boolean, method: String): Bundle {
         val planner = app.planner
         check(app.connections.profile() == null) { "The .bench fixture must not have a model connection." }
         val queue = (planner.observe(PlannerQuery.Queue).first() as QueueView).tasks
@@ -58,19 +61,22 @@ class FixtureProvider : ContentProvider() {
         val settings = planner.observe(PlannerQuery.Settings).first() as PolicyView
         val weekQuery = PlannerQuery.Week(term.id, 1)
         val week = planner.observe(weekQuery).first() as CourseWeek
-        val countdowns = (planner.observe(PlannerQuery.Countdowns).first() as CountdownsView).items
-        val graphs = (planner.observe(PlannerQuery.Graphs).first() as GraphList).graphs
+        val addCountdowns = method == "seed" && (planner.observe(PlannerQuery.Countdowns).first() as CountdownsView).items.isEmpty()
+        val addGraph = method == "seed" && (planner.observe(PlannerQuery.Graphs).first() as GraphList).graphs.isEmpty()
         val staged = planner.stageCourseImport(term, courses)
         try {
             val commands = buildList {
                 if (queue.isEmpty()) for (n in 1..30) add(PlannerCommand.TaskAdd(sampleTask(n)))
-                else check(queue.size == 30 && queue.first().title == "基准任务 01") { "Unexpected data in dedicated .bench package" }
+                else check(queue.size == 30 && queue.withIndex().all { (i, task) ->
+                    val fixture = sampleTask(i + 1)
+                    task.title == fixture.title && task.minutes == fixture.minutes && task.notes == fixture.notes
+                }) { "Unexpected queue contents in .bench" }
                 if (week.term != term || week.classes.map { it.meeting } != courses) add(PlannerCommand.CourseImport(staged))
-                if (countdowns.isEmpty()) {
+                if (addCountdowns) {
                     add(PlannerCommand.CountdownAdd("基准日期 A", date.plusDays(7).toEpochDay()))
                     add(PlannerCommand.CountdownAdd("基准日期 B", date.plusDays(14).toEpochDay()))
                 }
-                if (graphs.isEmpty()) {
+                if (addGraph) {
                     add(PlannerCommand.GraphCreate("基准流程", ref = "benchGraph"))
                     add(PlannerCommand.GraphPatch("@benchGraph", listOf(
                         GraphEdit.AddNode("基准起点", x = 16f, y = 16f, ref = "source"),
@@ -91,11 +97,38 @@ class FixtureProvider : ContentProvider() {
             val stored = planner.observe(weekQuery).first() as CourseWeek
             check(persisted.onboardingVersion == 1)
             check(stored.term == term && stored.classes.map { it.meeting } == courses && persisted.appearance == expected)
-            val count = (planner.observe(PlannerQuery.Queue).first() as QueueView).tasks.size
+            val workspace = if (method == "seedAssistantPlan") planner.observe(PlannerQuery.Workspace).first() as Workspace else null
+            val count = (workspace?.queue ?: (planner.observe(PlannerQuery.Queue).first() as QueueView).tasks).size
             check(count == 30)
             val locale = AppLocales.sync(app).toLanguageTag()
-            return Bundle().apply { putString("receipt", "$count:${stored.classes.size}:${persisted.appearance.glass}:$locale") }
+            val planTitle = workspace?.let { savedPlan(app, date, it) }
+            return Bundle().apply {
+                putString("receipt", "$count:${stored.classes.size}:${persisted.appearance.glass}:$locale")
+                if (planTitle != null) putString("planTitle", planTitle)
+            }
         } finally { planner.discardCourseImport(staged) }
+    }
+
+    private suspend fun savedPlan(app: StackLifeApplication, date: LocalDate, workspace: Workspace): String {
+        val title = "StackLife benchmark · 30-task plan"
+        val history = app.history
+        val commands = workspace.queue.mapIndexed { i, task ->
+            val time = date.plusDays(1L + i / 6).atTime(9 + i % 6, 0).atZone(campusZone)
+            PlannerCommand.PlaceTask(task.id, time.toInstant().toEpochMilli(), campusZone.id, expectedRevision = workspace.revision)
+        }
+        val preview = app.planner.preview(commands)
+        check(preview is PreviewResult.Ready) { "Cannot preview the synthetic plan" }
+        // History stores before/after images only. Drop the private capability before publishing them.
+        app.planner.discard(preview.proposalId)
+        check(preview.changes.isNotEmpty())
+        for (old in history.observeConversations().first().filter { it.scope == "benchmark" && it.title == title }) {
+            history.delete(old.id)
+        }
+        val id = history.sendUser(null, "benchmark", title, null, emptyList()).conversationId
+        val event = ChatEvent(ProposalStatus.PROPOSED, preview.changes, "Benchmark plan v1 · 30 tasks · 5 days")
+        val message = history.propose(id, event)
+        check(history.updateEvent(message, historyJson.encodeToString(event.copy(status = ProposalStatus.DISCARDED))) == 1)
+        return title
     }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor =
