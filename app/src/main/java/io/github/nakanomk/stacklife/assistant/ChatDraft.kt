@@ -24,6 +24,8 @@ internal data class DraftAttachment(val id: String, val source: AttachmentSource
 internal class ChatDraft(private val store: AttachmentStore, private val scope: CoroutineScope) {
     val field = TextFieldState()
     var origin by mutableStateOf<AssistantPage?>(null)
+    var grant by mutableStateOf(Disclosure.All)
+    var displayedServiceEpoch: Long? = null
     val items = mutableStateListOf<DraftAttachment>()
     var issue by mutableStateOf<String?>(null)
         private set
@@ -129,6 +131,8 @@ internal class ChatDraft(private val store: AttachmentStore, private val scope: 
 
     fun clear() {
         awaitingPicker = false
+        grant = Disclosure.All
+        displayedServiceEpoch = null
         documentRecipient = null
         pickerEpoch++
         items.forEach { (it.status as? AttachmentPreparation.Ready)?.let { ready -> delete(ready.attachment.id) } }

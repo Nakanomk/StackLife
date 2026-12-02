@@ -330,13 +330,14 @@ class FullBackupIntegrationTest {
                 model.sendFromQueue("please add a task")
                 val offered = withTimeout(5_000) { model.state.first { it.pending != null } }
                 val proposal = requireNotNull(offered.pending); val eventId = requireNotNull(offered.eventId)
+                val ticket = requireNotNull(offered.ticket)
                 val thread = f.chat.observeConversations().first().single().id
                 val archived = f.chat.observeMessages(thread).first()
                 assertEquals(ProposalStatus.PROPOSED, archived.single { it.id == eventId }.event?.status)
                 val data = f.pack(setOf(BackupPart.QUEUE, BackupPart.HISTORY))
                 val reviews = mutableListOf<Boolean>()
                 val saved = try {
-                    withContext(Dispatchers.Main.immediate) { model.apply(proposal.proposalId) }
+                    withContext(Dispatchers.Main.immediate) { model.requestApply(ticket); model.confirm(ticket) }
                     withTimeout(5_000) { entered.await() }
                     assertEquals(AssistantWork.COMMIT, model.state.value.work)
                     val restoring = async {
@@ -366,7 +367,7 @@ class FullBackupIntegrationTest {
                 } finally { allowWrite.complete(Unit); deliver.complete(Unit) }
                 withTimeout(5_000) { model.state.first { it.work == AssistantWork.IDLE } }
                 assertEquals(listOf(false, true), reviews)
-                withContext(Dispatchers.Main.immediate) { model.apply(proposal.proposalId) }
+                withContext(Dispatchers.Main.immediate) { model.confirm(ticket) }
                 assertEquals(AssistantWork.IDLE, model.state.value.work)
                 Triple(saved, thread, archived)
             }

@@ -68,6 +68,8 @@ internal class ConnectionStore(context: Context, storageName: String = "assistan
     private val file get() = AtomicFile(File(app.noBackupFilesDir, name))
     internal val recoveryMarker = File(app.noBackupFilesDir, "$name.restore-pending")
     private val generations = File(app.noBackupFilesDir, "$name.generations")
+    private val updates = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val changes: kotlinx.coroutines.flow.StateFlow<Long> get() = updates
 
     internal suspend fun <T> exclusive(action: suspend () -> T): T =
         withContext(Dispatchers.IO) { lock.withLock { action() } }
@@ -180,6 +182,7 @@ internal class ConnectionStore(context: Context, storageName: String = "assistan
             deviceDao.write(row.copy(connectionGeneration = generation, connectionEpoch = Math.addExact(row.connectionEpoch, 1L)))
             endPublication(generation, row.pendingPreferences)
         }
+        updates.value++
         profile
     }
 
@@ -221,6 +224,7 @@ internal class ConnectionStore(context: Context, storageName: String = "assistan
             deviceDao.write(row.copy(connectionGeneration = "", connectionEpoch = Math.addExact(row.connectionEpoch, 1L)))
             endPublication("", row.pendingPreferences)
         }
+        updates.value++
     }
 
     private fun readConnection(target: AtomicFile, expectedIv: ByteArray? = null): ServiceConnection? {

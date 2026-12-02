@@ -95,8 +95,8 @@ internal fun ChatMessages(lines: List<ChatLine>, store: AttachmentStore, modifie
                                     ProposalStatus.STALE -> R.string.chat_stale
                                     ProposalStatus.FAILED -> R.string.chat_failed
                                 }), style = MaterialTheme.typography.titleMedium)
-                                event.reason?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                                 eventActions(line)
+                                event.reason?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                                 event.changes.forEach { change -> key(change.entityId) { ChangePreview(change) } }
                             }
                         }
@@ -139,6 +139,10 @@ private fun ChatBubble(line: ChatLine, store: AttachmentStore, reattach: ((ChatI
                 }
                 if (line.text.isNotEmpty()) PlannerMarkdown(line.text)
             }
-        } else PlannerMarkdown(line.text)
+        } else Column {
+            PlannerMarkdown(line.text)
+            Text(stringResource(R.string.assistant_text_readonly), style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }

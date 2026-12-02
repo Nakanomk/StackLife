@@ -21,11 +21,14 @@ class PlannerToolTest {
     private inline fun denied(call: () -> Unit) {
         try { call(); fail("Expected tool rejection") } catch (_: IllegalArgumentException) { }
     }
+    private fun assertCommands(commands: List<PlannerCommand>, result: ToolPlan) =
+        assertEquals(commands, (result as ToolPlan.Commands).plan.commands)
 
     // Unexpected queries (including Workspace) and all writes are test failures, not canned successes.
     private class Reads(vararg datasets: Pair<PlannerQuery, QueryResult>) : PlannerApi {
         private val queries = datasets.toMap()
-        override fun observe(query: PlannerQuery): Flow<QueryResult> = flowOf(queries.getValue(query))
+        override fun observe(query: PlannerQuery): Flow<QueryResult> =
+            flowOf(if (query == PlannerQuery.Schedule("")) ScheduleView(1, null) else queries.getValue(query))
         override suspend fun preview(commands: List<PlannerCommand>): PreviewResult = error("tool preview")
         override suspend fun commit(proposalId: String): CommitResult = error("tool commit")
         override suspend fun applyWorkspaceReceipt(requestId: String, action: WorkspaceReceiptAction): CommitResult = error("tool has no receipt action")
@@ -36,7 +39,7 @@ class PlannerToolTest {
 
     @Test fun structuredRepeatDefaultsUseTheSameRulesAndRejectInvalidSelectors() = runBlocking {
         val tools=PlannerTools(Reads(PlannerQuery.Queue to QueueView(emptyList())),AssistantPage.Queue,Disclosure())
-        fun input(defaults:String)=(tools.proposal(cmd("""{"kind":"task_add","title":"Fixture","scheduleDefaults":$defaults}""")) as ToolPlan.Commands).commands.single() as PlannerCommand.TaskAdd
+        suspend fun input(defaults:String)=(tools.proposal(cmd("""{"kind":"task_add","title":"Fixture","scheduleDefaults":$defaults}""")) as ToolPlan.Commands).plan.commands.single() as PlannerCommand.TaskAdd
         val d=input("""{"repeat":{"unit":"WEEKLY","every":2,"weekdayMask":9,"end":{"kind":"count","total":3}},"reminders":[]}""").task.scheduleDefaults
         assertEquals(TaskScheduleDefaults(RepeatRule(RepeatUnit.WEEKLY,2,9,end=RepeatEnd.Count(3)),emptyList()),d)
         assertEquals(neutralDefaults,input("{}").task.scheduleDefaults)
@@ -49,10 +52,10 @@ class PlannerToolTest {
         val first = tools.query(obj("""{"kind":"queue","limit":1}""")).jsonObject
         assertEquals(1, first.getValue("nextOffset").jsonPrimitive.int)
         assertFalse(first.toString().contains("private")); assertFalse(first.toString().contains("\"notes\""))
-        assertEquals(ToolPlan.Commands(listOf(PlannerCommand.TaskRemove("a"))), tools.proposal(remove("a")))
+        assertCommands(listOf(PlannerCommand.TaskRemove("a")), tools.proposal(remove("a")))
         denied { tools.proposal(remove("b")) }
         tools.query(obj("""{"kind":"queue","offset":1,"limit":1}"""))
-        assertEquals(ToolPlan.Commands(listOf(PlannerCommand.TaskRemove("b"))), tools.proposal(remove("b")))
+        assertCommands(listOf(PlannerCommand.TaskRemove("b")), tools.proposal(remove("b")))
         denied { tools.query(obj("""{"kind":"day","date":"2026-11-18"}""")) }
         denied { tools.proposal(cmd("""{"kind":"graph_remove","graphId":"a"}""")) }
     }
@@ -69,8 +72,8 @@ class PlannerToolTest {
         fun edit(id:String, field:String) = cmd("""{"kind":"countdown_edit","countdownId":"$id",$field}""")
         denied { tools.proposal(edit("other", "\"title\":\"changed\"")) }
         denied { tools.proposal(edit("c", "\"backgroundId\":\"$photo\"")) }
-        assertEquals(ToolPlan.Commands(listOf(PlannerCommand.CountdownEdit("c", title="Revised"))), tools.proposal(edit("c", "\"title\":\"Revised\"")))
-        assertEquals(ToolPlan.Commands(listOf(PlannerCommand.CountdownEdit("c", background=BackgroundChange(null)))), tools.proposal(edit("c", "\"removeBackground\":true")))
+        assertCommands(listOf(PlannerCommand.CountdownEdit("c", title="Revised")), tools.proposal(edit("c", "\"title\":\"Revised\"")))
+        assertCommands(listOf(PlannerCommand.CountdownEdit("c", background=BackgroundChange(null))), tools.proposal(edit("c", "\"removeBackground\":true")))
     }
     @Test fun dayUsesOnlyDayPlanAndCoursesStayAnonymous() = runBlocking {
         val read = PlannerQuery.Day(day.date, day.zone)
@@ -83,7 +86,7 @@ class PlannerToolTest {
         val response = tools.query(current).jsonObject; val result = response.toString()
         val token = response.getValue("rows").jsonArray.first().jsonObject.getValue("occurrenceId").jsonPrimitive.content
         val check = cmd("""{"kind":"set_occurrence_completion","occurrenceId":"$token","completed":true}""")
-        assertEquals(ToolPlan.Commands(listOf(PlannerCommand.SetOccurrenceCompletion(key,true))),tools.proposal(check))
+        assertCommands(listOf(PlannerCommand.SetOccurrenceCompletion(key,true)),tools.proposal(check))
         denied { PlannerTools(source,day,Disclosure()).proposal(check) }
         assertTrue("busy" in result && "tray" in result && "start" in result); assertFalse("secret-" in result)
         denied { tools.query(obj("""{"kind":"task","taskId":"a"}""")) }
@@ -109,10 +112,10 @@ class PlannerToolTest {
         detail.proposal(remove("active")); denied { detail.proposal(remove("departed")) }
     }
 
-    @Test fun pushReasonIsOptionalAndAmendmentRequiresAKnownFrame() {
+    @Test fun pushReasonIsOptionalAndAmendmentRequiresAKnownFrame() = runBlocking {
         val tools = PlannerTools(Reads(), AssistantPage.Task("t"), Disclosure())
-        assertEquals(ToolPlan.Commands(listOf(PlannerCommand.FramePush(taskIds = listOf("t"), ref = "saved"),
-            PlannerCommand.FrameAddReason("@saved", "等回电"))), tools.proposal(cmd("""
+        assertCommands(listOf(PlannerCommand.FramePush(taskIds = listOf("t"), ref = "saved"),
+            PlannerCommand.FrameAddReason("@saved", "等回电")), tools.proposal(cmd("""
             {"kind":"frame_push","taskIds":["t"],"ref":"saved"},
             {"kind":"frame_add_reason","frameId":"@saved","reason":"等回电"}
         """)))
@@ -144,7 +147,7 @@ class PlannerToolTest {
         val tools = PlannerTools(prefs, AssistantPage.Settings, Disclosure())
         val settings = tools.query(current).jsonObject.getValue("rows").jsonArray
         assertEquals(setOf("workspace", "color", "layout", "material"), settings.map { it.jsonObject.getValue("group").jsonPrimitive.content }.toSet())
-        fun decode(raw: String) = ((tools.proposal(cmd(raw)) as ToolPlan.Commands).commands.single() as PlannerCommand.EditAppearance).patch
+        suspend fun decode(raw: String) = ((tools.proposal(cmd(raw)) as ToolPlan.Commands).plan.commands.single() as PlannerCommand.EditAppearance).patch
         assertEquals(initial.copy(glass = false), decode("""{"kind":"prefs_set","group":"material","values":{"glass":false}}""").applyTo(initial))
         assertEquals(initial.copy(compact = false), decode("""{"kind":"prefs_reset","group":"layout"}""").applyTo(initial))
         for (invalid in listOf(
@@ -158,7 +161,7 @@ class PlannerToolTest {
         val id = "dd957e19-e907-4e7c-a513-707fb834162b"
         val a = Appearance(background = WallpaperSpec(id, scale=2f), pageBackgrounds=mapOf(Destination.WORKSPACE to WallpaperSpec()))
         val tools = PlannerTools(Reads(PlannerQuery.Settings to PolicyView(RestorePolicy.PREPEND,a)), AssistantPage.Settings, Disclosure())
-        fun propose(fields:String) = (tools.proposal(cmd("""{"kind":"prefs_set","group":"material","values":$fields}""")) as ToolPlan.Commands).commands.single() as PlannerCommand.EditAppearance
+        suspend fun propose(fields:String) = (tools.proposal(cmd("""{"kind":"prefs_set","group":"material","values":$fields}""")) as ToolPlan.Commands).plan.commands.single() as PlannerCommand.EditAppearance
         denied { propose("""{"background":{"tint":0.4}}""") }
         tools.query(obj("""{"kind":"current","limit":1}""")); denied { propose("""{"background":{"imageId":"$id"}}""") }
         val view = tools.query(current).jsonObject
@@ -179,7 +182,7 @@ class PlannerToolTest {
         val tools = PlannerTools(Reads(), AssistantPage.CourseDraft("d", "term"), Disclosure())
         assertEquals(obj("""{"draftId":"d","termId":"term"}"""), tools.query(current))
         val import = cmd("""{"kind":"course_import","draftId":"d"}""")
-        assertEquals(ToolPlan.Commands(listOf(PlannerCommand.CourseImport("d"))), tools.proposal(import))
+        assertCommands(listOf(PlannerCommand.CourseImport("d")), tools.proposal(import))
         denied { tools.proposal(cmd("""{"kind":"course_import","draftId":"other"}""")) }
         denied { PlannerTools(Reads(), day, Disclosure(extra = setOf(ReadArea.COURSES))).proposal(import) }
         assertEquals(ToolPlan.OpenImporter, tools.proposal(obj("""{"action":"open_course_import"}""")))
@@ -200,10 +203,10 @@ class PlannerToolTest {
         denied { tools.proposal(ordinary) }; denied { tools.query(obj("""{"kind":"linkable_events"}""")) }
         val result = tools.query(obj("""{"kind":"day","date":"${day.date}"}""")).jsonObject
         assertFalse("secret-" in result.toString())
-        assertEquals(ToolPlan.Commands(listOf(PlannerCommand.GraphPatch("g",listOf(GraphEdit.LinkExisting(GraphLink.Task("single")))))),tools.proposal(ordinary))
+        assertCommands(listOf(PlannerCommand.GraphPatch("g",listOf(GraphEdit.LinkExisting(GraphLink.Task("single"))))),tools.proposal(ordinary))
         val rows = result.getValue("rows").jsonArray
         fun fromRow(index: Int) = link("""{"kind":"occurrence","occurrenceId":${rows[index].jsonObject.getValue("occurrenceId")}}""")
-        assertEquals(ToolPlan.Commands(listOf(PlannerCommand.GraphPatch("g",listOf(GraphEdit.LinkExisting(GraphLink.Occurrence("repeat",day.date.toEpochDay())))))),tools.proposal(fromRow(0)))
+        assertCommands(listOf(PlannerCommand.GraphPatch("g",listOf(GraphEdit.LinkExisting(GraphLink.Occurrence("repeat",day.date.toEpochDay()))))),tools.proposal(fromRow(0)))
         denied { tools.proposal(fromRow(1)) }; denied { fresh().proposal(fromRow(0)) }
         denied { tools.proposal(link("""{"kind":"task","taskId":"@not_read"}""")) }
     }
@@ -234,7 +237,7 @@ class PlannerToolTest {
         denied { tools.proposal(cmd("""{"kind":"term_remove","termId":"@invented"}""")) }
     }
 
-    @Test fun manualCourseProposalRequiresCourseDetailsExactWeekAndAnAuthorizedSemester() {
+    @Test fun manualCourseProposalRequiresCourseDetailsExactWeekAndAnAuthorizedSemester() = runBlocking {
         val api = Reads()
         val page = AssistantPage.Week("fall", 2)
         fun add(weeks: String, term: String = "fall", newTerm: String = "") = cmd(
@@ -243,17 +246,17 @@ class PlannerToolTest {
         val local = PlannerTools(api, page, Disclosure(courseDetails = true))
         denied { local.proposal(add("1,2")) }
         denied { local.proposal(add("2", "other")) }
-        val same = ((local.proposal(add("2")) as ToolPlan.Commands).commands.single() as PlannerCommand.ManualCourse)
+        val same = ((local.proposal(add("2")) as ToolPlan.Commands).plan.commands.single() as PlannerCommand.ManualCourse)
         assertEquals(setOf(2), same.after!!.weeks); assertNull(same.before); assertNull(same.createTerm)
         val expanded = PlannerTools(api, page, Disclosure(extra = setOf(ReadArea.COURSES), courseDetails = true))
         denied { expanded.proposal(add("1,2", "never-disclosed")) }
         val early = PlannerTools(api, AssistantPage.Terms, Disclosure(courseDetails = true))
         val fresh = ((early.proposal(add("1,3", "new", ""","newTerm":{"firstMonday":"2026-09-07","totalWeeks":18,"initial":"SUMMER"}"""))
-            as ToolPlan.Commands).commands.single() as PlannerCommand.ManualCourse)
+            as ToolPlan.Commands).plan.commands.single() as PlannerCommand.ManualCourse)
         assertEquals(TermSpec("new", LocalDate.parse("2026-09-07"), 18, BellSchedule.SUMMER), fresh.createTerm)
     }
 
-    @Test fun editKindsAndBatchReferencesDecodeWithoutWrites() {
+    @Test fun editKindsAndBatchReferencesDecodeWithoutWrites() = runBlocking {
         val tools = PlannerTools(Reads(), day, Disclosure())
         val result = tools.proposal(cmd("""
             {"kind":"graph_create","title":"G","ref":"g"},
@@ -274,6 +277,6 @@ class PlannerToolTest {
             PlannerCommand.GraphFrame("@g", "@a", ref = "f", taskRefs = mapOf("@a" to "t")),
             PlannerCommand.FrameRestore("@f", RestoreMode.SELECTED, listOf("@t")),
             PlannerCommand.SetRestorePolicy(RestorePolicy.SWAP), PlannerCommand.SetRestorePolicy(RestorePolicy.PREPEND)
-        ), result.commands)
+        ), result.plan.commands)
     }
 }

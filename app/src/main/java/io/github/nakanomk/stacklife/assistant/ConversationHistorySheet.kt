@@ -117,7 +117,7 @@ internal fun ConversationHistoryPane(model: AssistantModel, fallback: AssistantP
                     if (receiver != null && selected != null) {
                         MessageEditor(model, draft, page.scopeName(), {
                             if (model.continueConversation(id, page, receiver)) onClose()
-                        }, active = canReply, tagPrefix = "history-reply")
+                        }, active = canReply, tagPrefix = "history-reply", recipient = receiver.profile)
                     } else if (recipient != ReadState.Loading) {
                         if (active && draft.items.isNotEmpty()) DraftAttachmentStrip(model.attachments, draft)
                         val launch = rememberRouteLaunch("model")

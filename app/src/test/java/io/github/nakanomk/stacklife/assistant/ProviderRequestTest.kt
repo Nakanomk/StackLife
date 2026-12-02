@@ -48,7 +48,7 @@ class ProviderRequestTest {
 
     @Test fun presetsAddressOfficialChatEndpointsAndOnlyDeepSeekDisablesThinking() = runBlocking {
         val messages = buildJsonArray { addJsonObject { put("role", "user"); put("content", "查队列") } }
-        val tools = buildJsonArray { addJsonObject {
+        val custom = buildJsonArray { addJsonObject {
             put("type", "function")
             putJsonObject("function") { put("name", "planner_query"); putJsonObject("parameters") { put("type", "object") } }
         } }
@@ -65,14 +65,17 @@ class ProviderRequestTest {
         )) {
             val key = UUID.randomUUID().toString()
             val connection = ServiceConnection(serviceProfile(preset.baseUrl, preset.model), key)
-            assertTrue(runCatching { transport.complete(connection, messages, tools) }.exceptionOrNull() is ChatProblem)
-            assertEquals(endpoint, request.url.toString())
-            assertEquals("Bearer $key", request.header("Authorization"))
-            val body = Buffer().use { buffer -> request.body!!.writeTo(buffer); Json.parseToJsonElement(buffer.readUtf8()).jsonObject }
-            assertEquals(JsonPrimitive(preset.model), body["model"])
-            assertEquals(tools, body["tools"])
-            if (preset == ServicePreset.DeepSeek) assertEquals(JsonPrimitive("disabled"), body["thinking"]?.jsonObject?.get("type"))
-            else assertFalse(body.containsKey("thinking"))
+            for (tools in listOf(plannerToolDefinitions, custom)) {
+                assertTrue(runCatching { transport.complete(connection, messages, tools) }.exceptionOrNull() is ChatProblem)
+                assertEquals(endpoint, request.url.toString())
+                assertEquals("Bearer $key", request.header("Authorization"))
+                val thinking = if (preset == ServicePreset.DeepSeek) ""","thinking":{"type":"disabled"}""" else ""
+                val expected = """{"model":${JsonPrimitive(preset.model)},"messages":$messages,"tools":$tools,"stream":false,"parallel_tool_calls":false$thinking}"""
+                    .encodeToByteArray()
+                val body = requireNotNull(request.body)
+                assertEquals(expected.size.toLong(), body.contentLength())
+                assertArrayEquals(expected, Buffer().use { body.writeTo(it); it.readByteArray() })
+            }
         }
     }
 }

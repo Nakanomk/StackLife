@@ -29,9 +29,11 @@ import okio.ByteString
 import okio.BufferedSink
 
 internal data class TurnAttachments(val messageIndex: Int, val entries: List<Pair<ChatAttachment, File>>)
+internal data class ModelToolCall(val id: String, val name: String, val arguments: JsonObject)
+internal data class ModelReply(val content: String?, val toolCalls: List<ModelToolCall>, val replay: JsonObject)
 
 internal interface ChatTransport {
-    suspend fun complete(connection: ServiceConnection, messages: JsonArray, tools: JsonArray, attachments: TurnAttachments? = null): JsonObject
+    suspend fun complete(connection: ServiceConnection, messages: JsonArray, tools: JsonArray, attachments: TurnAttachments? = null): ModelReply
 }
 
 internal class ChatProblem(message: String) : IllegalStateException(message)
@@ -39,6 +41,7 @@ private fun incompatible(): Nothing = throw ChatProblem(uiText("The service did 
 private const val MAX_BODY_BYTES = 512L * 1024
 private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
 private val ALLOWED_TOOLS = setOf("planner_query", "planner_propose")
+private val standardToolBytes by lazy { Buffer().writeUtf8(plannerToolDefinitions.toString()).readByteString() }
 
 internal class OpenAiTransport(client: OkHttpClient = OkHttpClient()) : ChatTransport {
     private val http = client.newBuilder()
@@ -52,22 +55,23 @@ internal class OpenAiTransport(client: OkHttpClient = OkHttpClient()) : ChatTran
         .writeTimeout(capped(client.writeTimeoutMillis, 20_000), TimeUnit.MILLISECONDS)
         .build()
 
-    override suspend fun complete(connection: ServiceConnection, messages: JsonArray, tools: JsonArray, attachments: TurnAttachments?): JsonObject {
+    override suspend fun complete(connection: ServiceConnection, messages: JsonArray, tools: JsonArray, attachments: TurnAttachments?): ModelReply = withContext(
+        if (attachments == null) Dispatchers.Default else Dispatchers.IO
+    ) {
         val profile = serviceProfile(connection.profile.baseUrl, connection.profile.model, connection.profile.supportsImages)
         if (profile.origin != connection.profile.origin) throw ChatProblem(uiText("The service origin has changed. Enter your key again to authorize it.", "服务域已变化，请重新填写密钥并授权。"))
-        val names = tools.mapTo(mutableSetOf()) { tool ->
+        val names = if (tools === plannerToolDefinitions) ALLOWED_TOOLS else tools.mapTo(mutableSetOf()) { tool ->
             val spec = tool as? JsonObject ?: incompatible()
             val name = (spec["function"] as? JsonObject)?.string("name") ?: incompatible()
             if (spec.string("type") != "function" || name !in ALLOWED_TOOLS) throw ChatProblem(uiText("Unsupported assistant tool.", "不支持的助理工具。"))
             name
         }
         if (names.size != tools.size) throw ChatProblem(uiText("Duplicate assistant tool definition.", "助理工具定义重复。"))
-        val body = if (attachments == null) prepareBody(profile, messages, tools, null)
-            else withContext(Dispatchers.IO) { prepareBody(profile, messages, tools, attachments) }
+        val body = prepareBody(profile, messages, tools, attachments)
         val endpoint = profile.baseUrl.toHttpUrl().newBuilder().addPathSegments("chat/completions").build()
         val request = Request.Builder().url(endpoint).header("Authorization", "Bearer ${connection.key}")
             .header("Accept", "application/json").post(body).build()
-        return suspendCancellableCoroutine { pending ->
+        suspendCancellableCoroutine { pending ->
             val call = http.newCall(request)
             pending.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
@@ -97,7 +101,7 @@ private fun imageNotReady(): Nothing = throw ChatProblem(uiText("An image is not
 
 private data class UploadPart(val prefix: ByteString, val bytes: Long, val file: File)
 
-private fun prepareBody(profile: ServiceProfile, messages: JsonArray, tools: JsonArray, attachments: TurnAttachments?): RequestBody {
+internal fun prepareBody(profile: ServiceProfile, messages: JsonArray, tools: JsonArray, attachments: TurnAttachments?): RequestBody {
         var lastUser = -1
         for ((index, element) in messages.withIndex()) {
             val message = element as? JsonObject ?: invalidTurn()
@@ -176,7 +180,9 @@ private fun prepareBody(profile: ServiceProfile, messages: JsonArray, tools: Jso
             }
             header.writeUtf8("]}")
         }
-        header.writeUtf8("],\"tools\":").writeUtf8(tools.toString()).writeUtf8(",\"stream\":false,\"parallel_tool_calls\":false")
+        header.writeUtf8("],\"tools\":")
+        if (tools === plannerToolDefinitions) header.write(standardToolBytes) else header.writeUtf8(tools.toString())
+        header.writeUtf8(",\"stream\":false,\"parallel_tool_calls\":false")
         if (profile.origin == ServicePreset.DeepSeek.baseUrl) header.writeUtf8(",\"thinking\":{\"type\":\"disabled\"}")
         val suffix = header.writeByte('}'.code).readByteString()
         val total = uploadLength + suffix.size
@@ -226,7 +232,7 @@ private fun networkProblem(failure: IOException) = ChatProblem(when (failure) {
 private fun JsonObject.string(name: String): String? =
     (this[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
-private fun readReply(response: Response, names: Set<String>, key: String): JsonObject {
+internal fun readReply(response: Response, names: Set<String>, key: String): ModelReply {
     if (!response.isSuccessful) throw ChatProblem(when (val code = response.code) {
         401, 403 -> uiText({ "The service refused authorization ($code). Check the key and model permissions." }, { "服务拒绝鉴权（$code），请检查密钥与模型权限。" })
         429 -> uiText("The service rate limit or quota was reached (429). Try later.", "服务已限流或额度不足（429），请稍后再试。")
@@ -260,15 +266,18 @@ private fun readReply(response: Response, names: Set<String>, key: String): Json
     } else if (finish != "tool_calls") incompatible()
 
     // Neither display a provider's credential echo nor pass it back in a subsequent tool turn.
-    fun safe(value: String): String {
+    fun rejectEcho(value: String) {
         if (value.contains(key)) throw ChatProblem(uiText("The service echoed your connection key. The response was discarded.", "服务响应回显了连接密钥，已丢弃。"))
-        return value
     }
-    val ids = mutableSetOf<String>()
-    return buildJsonObject {
+    content?.let(::rejectEcho)
+    var decoded: List<ModelToolCall> = emptyList()
+    val replay = buildJsonObject {
         put("role", "assistant")
-        put("content", content?.let { JsonPrimitive(safe(it)) } ?: JsonNull)
+        put("content", message["content"] ?: JsonNull)
         if (calls != null) put("tool_calls", buildJsonArray {
+            val ids = mutableSetOf<String>()
+            val typed = ArrayList<ModelToolCall>(calls.size)
+            decoded = typed
             for (item in calls) {
                 val call = item as? JsonObject ?: incompatible()
                 val id = call.string("id")?.takeIf { it.isNotBlank() && ids.add(it) } ?: incompatible()
@@ -276,12 +285,28 @@ private fun readReply(response: Response, names: Set<String>, key: String): Json
                 val function = call["function"] as? JsonObject ?: incompatible()
                 val name = function.string("name")?.takeIf { it in names } ?: incompatible()
                 val arguments = function.string("arguments") ?: incompatible()
-                if (Json.parseToJsonElement(arguments) !is JsonObject) incompatible()
+                rejectEcho(id)
+                rejectEcho(arguments)
+                val parsed = Json.parseToJsonElement(arguments) as? JsonObject ?: incompatible()
+                // JSON escapes can conceal the key in a decoded argument (including an object key).
+                if ('\\' in arguments) {
+                    val pending = ArrayDeque<JsonElement>()
+                    pending.add(parsed)
+                    while (pending.isNotEmpty()) when (val node = pending.removeLast()) {
+                        is JsonObject -> for ((field, value) in node) { rejectEcho(field); pending.add(value) }
+                        is JsonArray -> pending.addAll(node)
+                        is JsonPrimitive -> rejectEcho(node.content)
+                    }
+                }
+                typed.add(ModelToolCall(id, name, parsed))
                 add(buildJsonObject {
-                    put("id", safe(id)); put("type", "function")
-                    put("function", buildJsonObject { put("name", name); put("arguments", safe(arguments)) })
+                    put("id", call.getValue("id")); put("type", "function")
+                    putJsonObject("function") {
+                        put("name", function.getValue("name")); put("arguments", function.getValue("arguments"))
+                    }
                 })
             }
         })
     }
+    return ModelReply(content, decoded, replay)
 }

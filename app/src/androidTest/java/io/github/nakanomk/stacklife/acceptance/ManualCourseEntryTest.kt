@@ -470,7 +470,7 @@ class ManualCourseEntryTest {
         val monday = campusDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
         val args = Json.parseToJsonElement("""{"commands":[{"kind":"manual_course_add","termId":"测试学期","title":"现场课程","room":"独立地点","day":${campusDate.dayOfWeek.value},"weeks":[1],"firstPeriod":5,"lastPeriod":6,"newTerm":{"firstMonday":"$monday","totalWeeks":2,"initial":"SUMMER"}}]}""").jsonObject
         val plan = PlannerTools(store.api, AssistantPage.Terms, Disclosure(courseDetails = true)).proposal(args) as ToolPlan.Commands
-        val ready = store.api.preview(plan.commands) as PreviewResult.Ready
+        val ready = store.api.preview(plan.plan.commands) as PreviewResult.Ready
         val day = PlannerQuery.Day(today, zone)
         assertTrue((store.api.observe(day).first() as DayPlan).occurrences.mapNotNull { it.course }.isEmpty())
         assertTrue(store.api.commit(ready.proposalId) is CommitResult.Applied)

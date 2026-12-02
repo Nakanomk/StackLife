@@ -71,7 +71,8 @@ class AssistantProposalTest {
     @get:Rule val rules: RuleChain = RuleChain.outerRule(store).around(ui)
     private val server = MockWebServer()
     private val inst = InstrumentationRegistry.getInstrumentation()
-    private val connection = ConnectionStore(inst.targetContext, "proposal-${UUID.randomUUID()}")
+    private val connectionName = "proposal-${UUID.randomUUID()}"
+    private val connection = ConnectionStore(inst.targetContext, connectionName)
     private val preferenceName = "test-assistant-pref-${UUID.randomUUID()}"
     private val preferenceContext = object : ContextWrapper(inst.targetContext) {
         override fun getSharedPreferences(name: String, mode: Int) = baseContext.getSharedPreferences(preferenceName, mode)
@@ -155,6 +156,63 @@ class AssistantProposalTest {
         tag("assistant-input").performTextReplacement(text)
         await(hasTestTag("assistant-send") and isEnabled()).performClick()
     }
+    private fun approve(button: SemanticsNodeInteraction = tag("assistant-apply")) {
+        button.performClick()
+        tag("assistant-confirm-apply").performClick()
+    }
+    private fun narrowFirstSend(text: String, field: String) {
+        tag("assistant-input").performTextReplacement(text)
+        tag("assistant-disclosure").performClick()
+        await(hasText(field) and hasClickAction()).performScrollTo().performClick()
+        await(hasText(ui.activity.getString(R.string.ui_ok)) and hasClickAction()).performClick()
+        tag("assistant-send").performClick()
+    }
+
+    @Test fun inaccessibleRecipientDisablesTheSendAction() {
+        File(inst.targetContext.noBackupFilesDir, connectionName).writeBytes(byteArrayOf(1, 2, 3))
+        tag("assistant-input").performTextReplacement("Keep this message local")
+        await(hasTestTag("assistant-disclosure") and hasText(ui.activity.getString(R.string.assistant_settings_unavailable), substring = true))
+        tag("assistant-send").assertIsNotEnabled()
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun visibleDraftCanBeRevisedAndConfirmedAboveTheIme(): Unit = runBlocking {
+        val args = InstrumentationRegistry.getArguments()
+        val mode = args.getString("planMaterial") ?: "default"
+        if (mode != "default") {
+            val current = (store.api.observe(PlannerQuery.Settings).first() as PolicyView).appearance
+            val glass = mode == "glass"
+            store.apply(PlannerCommand.EditAppearance(AppearancePatch.Replace(current.copy(glass = glass, assistantGlass = glass))))
+        }
+        val before = store.state()
+        toolCall("planner_propose", """{"commands":[{"kind":"task_add","title":"查资料","minutes":30},{"kind":"task_add","title":"写提纲","minutes":60}]}""")
+        send("先查资料，再写提纲"); val first = tag("assistant-apply")
+        expandTranscriptForCapture()
+        first.performScrollTo().assertIsDisplayed()
+        capture("plan45-$mode.png", first)
+        val input = tag("assistant-input")
+        input.performClick().performTextReplacement("只把写提纲改为 45 分钟")
+        val view = (input.fetchSemanticsNode().root as ViewRootForTest).view
+        ui.waitUntil(5_000) {
+            val node = tag("assistant-input").fetchSemanticsNode()
+            ui.runOnIdle {
+                val visible = android.graphics.Rect().also(view::getWindowVisibleDisplayFrame)
+                ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == true &&
+                    node.positionOnScreen.y + node.size.height <= visible.bottom + 1
+            }
+        }
+        toolCall("planner_propose", """{"baseVersion":1,"edits":[{"index":1,"command":{"kind":"task_add","title":"写提纲","minutes":45}}]}""")
+        tag("assistant-send").assertIsDisplayed().performClick()
+        ui.waitUntil(8_000) { assistant.state.value.ticket?.planVersion == 2 }
+        assertEquals(before, store.state())
+        approve(tag("assistant-apply").performScrollTo())
+        await(hasText("已应用这些更改。"))
+        val saved = store.state()
+        assertEquals(listOf("查资料" to 30, "写提纲" to 45), saved.queue.takeLast(2).map { it.title to it.minutes })
+        assertEquals(before.revision + 1, saved.revision)
+        inst.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        tag("assistant-input").assertIsDisplayed()
+    }
     private fun reply(text: String) {
         server.enqueue(MockResponse(body = """{"choices":[{"message":{"role":"assistant","content":${JsonPrimitive(text)}},"finish_reason":"stop"}]}"""))
     }
@@ -188,6 +246,8 @@ class AssistantProposalTest {
         input.performClick().performTextInput(prompt)
         ui.onNodeWithTag("assistant-sheet").assertDoesNotExist()
         assertEquals(0, server.requestCount)
+        tag("assistant-disclosure").assertTextContains("笔记、栈帧原因、课名与地点", substring = true)
+        tag("assistant-send").assertContentDescriptionContains("按需查询全范围", substring = true)
         toolCall("planner_query", """{"kind":"current"}"""); toolCall("planner_propose", composite)
         tag("assistant-send").performClick()
         ui.runOnUiThread { assistant.send() }
@@ -196,7 +256,9 @@ class AssistantProposalTest {
         val history = store.db.conversationHistory()
         val thread = history.observeConversations().first().single().id
         val proposed = history.observeMessages(thread).first().single { it.id == eventId }
-        assertEquals(ChatEvent(ProposalStatus.PROPOSED, pending.changes), proposed.event)
+        assertEquals(ProposalStatus.PROPOSED, proposed.event?.status)
+        assertEquals(pending.changes, proposed.event?.changes)
+        assertTrue(proposed.event?.reason.orEmpty().contains("方案 1"))
         assertEquals(listOf(HistoryRole.USER, HistoryRole.NOTICE), assistant.state.value.lines.map { it.role })
         tag("assistant-notice").assertContentDescriptionEquals("警告与说明")
         ui.onNodeWithTag("assistant-notice-details").assertDoesNotExist()
@@ -208,13 +270,14 @@ class AssistantProposalTest {
         val outgoing = Json.parseToJsonElement(second.body!!.utf8()).jsonObject["messages"]!!.jsonArray
         val data = outgoing.last().jsonObject
         assertEquals("tool", data["role"]!!.jsonPrimitive.content); assertTrue(data.toString().contains("眼前的工作"))
-        assertFalse(outgoing.toString().contains("不可外发的测试备注")); assertFalse(outgoing.toString().contains("only-this-fixture"))
+        assertTrue(data.toString().contains("不可外发的测试备注")); assertFalse(outgoing.toString().contains("only-this-fixture"))
         val handle = tag("planner-sheet-handle")
         val expand = androidx.compose.ui.semantics.SemanticsActions.Expand
         if (handle.fetchSemanticsNode().config.contains(expand)) handle.performSemanticsAction(expand)
         apply.performScrollTo().assertIsDisplayed()
         capture("m5-proposal.png", apply)
-        apply.performClick(); ui.runOnUiThread { assistant.apply(pending.proposalId) }
+        val ticket = requireNotNull(assistant.state.value.ticket)
+        approve(apply); ui.runOnUiThread { assistant.confirm(ticket) }
         val receipt = await(hasText("已应用这些更改。")).performScrollTo().assertIsDisplayed()
         capture("m5-receipt.png", receipt)
         val applied = history.observeMessages(thread).first().single { it.event != null }
@@ -225,7 +288,7 @@ class AssistantProposalTest {
         }
         val storedEvent = Json.parseToJsonElement(eventJson).jsonObject
         assertEquals(setOf("status", "changes", "reason"), storedEvent.keys)
-        assertEquals(JsonNull, storedEvent.getValue("reason"))
+        assertEquals(proposed.event.reason, storedEvent.getValue("reason").jsonPrimitive.content)
         assertFalse(pending.proposalId in eventJson || "only-this-fixture" in eventJson || "call-" in eventJson)
         assertEquals(2, server.requestCount)
         val state = store.state(); val frame = state.frames.single()
@@ -439,7 +502,7 @@ class AssistantProposalTest {
         toolCall("planner_propose", composite); send("重新生成")
         tag("assistant-apply"); ui.activityRule.scenario.recreate(); attach(); tag("assistant-apply")
         store.apply(PlannerCommand.TaskAdd(TaskInput("用户手动添加"))); val changed = store.state()
-        tag("assistant-apply").performClick(); await(hasText("重新预览")); assertEquals(changed, store.state()); assertTrue(graphList().isEmpty())
+        approve(); await(hasText("重新预览")); assertEquals(changed, store.state()); assertTrue(graphList().isEmpty())
         await(hasText("重新预览")).performClick(); tag("assistant-apply"); assertEquals(changed, store.state()); assertEquals(2, server.requestCount)
         await(hasText("放弃提案")).performClick(); assertTrue(graphList().isEmpty())
         val history = store.db.conversationHistory()
@@ -458,7 +521,7 @@ class AssistantProposalTest {
         val apply = tag("assistant-apply")
         val pending = requireNotNull(assistant.state.value.pending)
         store.api.discard(pending.proposalId)
-        apply.performClick()
+        approve(apply)
         await(hasText("更改未获确认"))
         val history = store.db.conversationHistory()
         val event = history.observeMessages(history.observeConversations().first().single().id).first().single { it.event != null }.event!!
@@ -597,7 +660,7 @@ class AssistantProposalTest {
 
     @Test fun deniesUnauthorizedReadsMalformedWritesAndAuthenticationFailuresWithoutMutation() = runBlocking {
         val baseline = store.state()
-        toolCall("planner_query", """{"kind":"frames"}"""); send("读取未授权的栈")
+        toolCall("planner_query", """{"kind":"frames"}"""); narrowFirstSend("读取未授权的栈", ReadArea.WORKSPACE.label)
         await(hasText("超出当前页面", substring = true)); assertEquals(1, server.requestCount)
         toolCall("planner_propose", """{"commands":[{"kind":"graph_create","title":"不能留下"},{"kind":"commit"}]}"""); send("错误工具参数")
         ui.waitUntil(8_000) { assistant.state.value.work == AssistantWork.IDLE && assistant.state.value.message != null }
@@ -607,20 +670,20 @@ class AssistantProposalTest {
         assertEquals(baseline, store.state()); assertTrue(graphList().isEmpty()); assertEquals(3, server.requestCount)
     }
 
-    @Test fun fourReadLimitStopsTheTurnAndImporterRequiresAPhoneAction() = runBlocking {
-        repeat(5) { toolCall("planner_query", """{"kind":"current"}""") }; send("尝试反复读取")
-        await(hasText("四次查询上限", substring = true)); assertEquals(5, server.requestCount)
+    @Test fun eightReadLimitStopsTheTurnAndImporterRequiresAPhoneAction() = runBlocking {
+        repeat(9) { toolCall("planner_query", """{"kind":"current"}""") }; send("尝试反复读取")
+        await(hasText("八次查询上限", substring = true)); assertEquals(9, server.requestCount)
         toolCall("planner_propose", """{"action":"open_course_import"}"""); send("请帮我导入课表")
         val button = await(hasText("打开本地课表导入器")); ui.onNodeWithTag("importMethodWeb").assertDoesNotExist()
         button.performClick(); tag("importMethodWeb"); tag("assistant-input").assertContentDescriptionContains("课表 · 助理消息")
-        assertEquals(1, store.state().revision); assertEquals(6, server.requestCount)
+        assertEquals(1, store.state().revision); assertEquals(10, server.requestCount)
     }
 
     @Test fun editingOnlyDurationPreservesUndisclosedNotesAndClosedRequestsCannotWrite() = runBlocking {
         val task = store.state().queue.single()
         toolCall("planner_query", """{"kind":"current"}""")
         toolCall("planner_propose", """{"commands":[{"kind":"task_edit","taskId":"${task.id}","minutes":45}]}""")
-        send("只把预计时长改成 45 分钟"); tag("assistant-apply").performClick()
+        narrowFirstSend("只把预计时长改成 45 分钟", ui.activity.getString(R.string.assistant_share_notes)); approve()
         await(hasText("已应用这些更改。")); assertEquals(task.copy(minutes = 45), store.state().queue.single())
         val committed = store.state()
         server.enqueue(MockResponse.Builder().headersDelay(2, TimeUnit.SECONDS).body("""{"choices":[{"message":{"role":"assistant","content":"过时答复"},"finish_reason":"stop"}]}""").build())
@@ -653,7 +716,7 @@ class AssistantProposalTest {
                 val sent = server.takeRequest(2, TimeUnit.SECONDS)!!.body!!.utf8()
                 assertTrue(draft.draftId in sent); assertFalse("仅本机地点" in sent || "KCMC" in sent || "本地课程" in sent)
             }
-            tag("assistant-apply").performClick(); await(hasText("已应用这些更改。")); await(hasText("关闭")).performClick()
+            approve(); await(hasText("已应用这些更改。")); await(hasText("关闭")).performClick()
             val savedTerm = (store.api.observe(PlannerQuery.Terms).first() as Terms).terms.single()
             assertEquals(LocalDate.of(2026, 9, 7), savedTerm.firstMonday)
             await(hasTestTag("course-week") and hasText(savedTerm.displayLabel())).assertIsDisplayed()
@@ -668,7 +731,7 @@ class AssistantProposalTest {
         reply("这段答复保存在手机上"); send(prompt); await(hasText("这段答复保存在手机上"))
         toolCall("planner_propose", """{"commands":[{"kind":"task_add","title":"独立的历史任务"}]}""")
         send("加入一项任务")
-        tag("assistant-apply").performClick(); await(hasText("已应用这些更改。"))
+        approve(); await(hasText("已应用这些更改。"))
         await(hasText("关闭")).performClick()
         val state = store.state()
         assertEquals(before.revision + 1, state.revision)
@@ -760,13 +823,13 @@ class AssistantProposalTest {
         await(hasText("调整数据范围")).performClick()
         val notes = hasText(ui.activity.getString(io.github.nakanomk.stacklife.R.string.assistant_share_notes))
         await(notes).performScrollTo().performClick()
-        assertTrue(assistant.state.value.grant.notes); assertEquals(1, server.requestCount)
+        assertFalse(assistant.state.value.grant.notes); assertEquals(1, server.requestCount)
         tag("assistant-notice").performClick()
         toolCall("planner_query", """{"kind":"current"}"""); reply("读取完成")
-        send("这次读备注"); await(hasText("读取完成"))
+        send("这次不读备注"); await(hasText("读取完成"))
         val request = server.takeRequest(3, TimeUnit.SECONDS)!!.body!!.utf8()
         assertFalse("上一段对话" in request || "先不读取" in request)
-        assertTrue("不可外发的测试备注" in server.takeRequest(3, TimeUnit.SECONDS)!!.body!!.utf8())
+        assertFalse("不可外发的测试备注" in server.takeRequest(3, TimeUnit.SECONDS)!!.body!!.utf8())
     }
 
     @Test fun disablingFocusedComposerDismissesImeAndRestoresNavigationOnly() {
@@ -981,6 +1044,7 @@ class AssistantProposalTest {
         val before = store.state()
         toolCall("planner_propose", """{"commands":[{"kind":"task_add","title":"未确认任务"}]}""")
         send("提案"); tag("assistant-apply")
+        val ticket = requireNotNull(assistant.state.value.ticket)
         val proposal = requireNotNull(assistant.state.value.pending)
         val history = store.db.conversationHistory()
         val thread = history.observeConversations().first().single().id
@@ -988,7 +1052,7 @@ class AssistantProposalTest {
         ui.waitUntil(5_000) { assistant.state.value.page == null }
         withTimeout(5_000) { history.observeMessages(thread).first { lines -> lines.any { it.event?.status == ProposalStatus.DISCARDED } } }
         assertTrue(store.api.commit(proposal.proposalId) is CommitResult.Rejected)
-        ui.runOnIdle { preference.setEnabled(true); assistant.apply(proposal.proposalId) }
+        ui.runOnIdle { preference.setEnabled(true); assistant.confirm(ticket) }
         tag("assistant-send").assertIsNotEnabled()
         ui.onNodeWithTag("assistant-apply").assertDoesNotExist()
         assertEquals(before, store.state())
@@ -1000,6 +1064,7 @@ class AssistantProposalTest {
         toolCall("planner_propose", """{"commands":[{"kind":"task_add","title":"仅保存一次"}]}""")
         send("保存测试"); val apply = tag("assistant-apply")
         val proposal = requireNotNull(assistant.state.value.pending)
+        val ticket = requireNotNull(assistant.state.value.ticket)
         val eventId = requireNotNull(assistant.state.value.eventId)
         val history = store.db.conversationHistory()
         val thread = history.observeConversations().first().single().id
@@ -1008,12 +1073,12 @@ class AssistantProposalTest {
         val writer = launch(Dispatchers.IO) { store.db.withTransaction { locked.complete(Unit); release.await() } }
         try {
             withTimeout(5_000) { locked.await() }
-            apply.performClick()
+            approve(apply)
             assertEquals(AssistantWork.COMMIT, assistant.state.value.work)
             ui.runOnIdle { preference.setEnabled(false) }
             ui.waitUntil(5_000) { assistant.state.value.page == null }
             ui.runOnIdle { preference.setEnabled(true) }
-            ui.runOnIdle { assistant.apply(proposal.proposalId) }
+            ui.runOnIdle { assistant.confirm(ticket) }
         } finally { release.complete(Unit); writer.join() }
         val lines = withTimeout(5_000) { history.observeMessages(thread).first { lines -> lines.any { it.event?.status == ProposalStatus.APPLIED } } }
         val saved = lines.single { it.event != null }

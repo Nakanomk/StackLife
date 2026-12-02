@@ -1,6 +1,7 @@
 package io.github.nakanomk.stacklife.assistant
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,10 +30,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.nakanomk.stacklife.ReadState
 import io.github.nakanomk.stacklife.R
 import io.github.nakanomk.stacklife.appearance.CapsuleScene
 import io.github.nakanomk.stacklife.appearance.StackLifeSurface
 import io.github.nakanomk.stacklife.appearance.PlannerModalBottomSheet
+import io.github.nakanomk.stacklife.appearance.PlannerAlertDialog
 import io.github.nakanomk.stacklife.workspace.ActionPill
 import io.github.nakanomk.stacklife.appearance.LocalPanelBack
 import io.github.nakanomk.stacklife.transitions.PaneMotion
@@ -92,12 +95,36 @@ private fun ScopedComposer(scope: String, page: AssistantPage?, privateScope: As
 @Composable
 internal fun MessageEditor(model: AssistantModel, draft: ChatDraft, scope: String, onSend: () -> Unit, originHint: String? = null,
     active: Boolean = true, openHistory: (() -> Unit)? = null, tagPrefix: String = "assistant", historyOrigin: Modifier = Modifier,
-    keepField: Boolean = false) {
+    keepField: Boolean = false, recipient: ServiceProfile? = null, changeGrant: (Disclosure) -> Unit = { draft.grant = it }) {
     val colors = MaterialTheme.colorScheme
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val haptics = LocalHapticFeedback.current
     var editing by remember { mutableStateOf(false) }
+    val grant = draft.grant
+    val scopeHint = grantSummary(grant)
+    var choosing by remember { mutableStateOf(false) }
+    val showScope = active && draft.sendable
+    val epoch by model.connections.changes.collectAsStateWithLifecycle()
+    val lookup by key(model.connections, recipient, epoch, showScope) {
+        produceState<ReadState<ServiceProfile?>>(if (recipient == null) ReadState.Loading else ReadState.Loaded(recipient)) {
+            if (recipient == null && showScope) value = try { ReadState.Loaded(model.connections.profile()) }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: IllegalStateException) { ReadState.ReadFailed }
+        }
+    }
+    val destination = when (val result = lookup) {
+        is ReadState.Loaded -> result.value?.origin ?: stringResource(R.string.assistant_not_connected)
+        ReadState.Loading -> stringResource(R.string.assistant_loading_settings)
+        ReadState.ReadFailed -> stringResource(R.string.assistant_settings_unavailable)
+    }
+    val disclosure = stringResource(R.string.assistant_send_scope, scopeHint, destination)
+    val canSend = showScope && lookup is ReadState.Loaded
+    if (choosing && active) PlannerAlertDialog(onDismissRequest = { choosing = false },
+        title = { Text(stringResource(R.string.assistant_edit_scope)) },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text(destination); ScopeChoices(grant, changeGrant)
+        } }, confirmButton = { TextButton(onClick = { choosing = false }) { Text(stringResource(R.string.ui_ok)) } })
     DisposableEffect(draft, focus, keyboard) {
         onDispose {
             if (editing) {
@@ -113,7 +140,8 @@ internal fun MessageEditor(model: AssistantModel, draft: ChatDraft, scope: Strin
     }
     val fieldDescription = stringResource(R.string.assistant_message_field, scope)
     val submit: () -> Unit = {
-        if (active && draft.sendable) {
+        if (canSend) {
+            draft.displayedServiceEpoch = epoch
             keyboard?.hide()
             focus.clearFocus()
             haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
@@ -122,7 +150,11 @@ internal fun MessageEditor(model: AssistantModel, draft: ChatDraft, scope: Strin
     }
     val lineHeight = with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() }
     val singleLine = maxOf(48.dp, lineHeight + 16.dp)
-    Column(if (active) Modifier.testTag("$tagPrefix-composer") else Modifier.clearAndSetSemantics {}) {
+    Column(if (active) Modifier else Modifier.clearAndSetSemantics {}) {
+        if (showScope) Text(disclosure, Modifier.fillMaxWidth().testTag("$tagPrefix-disclosure")
+            .clickable(onClickLabel = stringResource(R.string.assistant_edit_scope)) { choosing = true },
+            style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+        Column(if (active) Modifier.testTag("$tagPrefix-composer") else Modifier) {
         if (active) DraftAttachmentStrip(model.attachments, draft)
         if (originHint != null) Text(originHint, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -144,11 +176,12 @@ internal fun MessageEditor(model: AssistantModel, draft: ChatDraft, scope: Strin
                     MarkdownComposer(draft.field, field.then(label).onFocusChanged { editing = it.isFocused }, submit, placeholder, enabled = active)
                 } else Box(field) { placeholder() }
                 AttachmentMenu(model.connections, draft, active, tagPrefix, button)
-                IconButton(onClick = submit, enabled = active && draft.sendable, modifier = button.testTag("$tagPrefix-send"),
+                IconButton(onClick = submit, enabled = canSend, modifier = button.testTag("$tagPrefix-send"),
                     colors = IconButtonDefaults.iconButtonColors(contentColor = colors.primary)) {
-                    Icon(painterResource(R.drawable.ic_assistant_send), stringResource(R.string.assistant_send), Modifier.size(24.dp))
+                    Icon(painterResource(R.drawable.ic_assistant_send), stringResource(R.string.assistant_send, disclosure), Modifier.size(24.dp))
                 }
             }
+        }
         }
     }
 }
@@ -240,7 +273,7 @@ private fun ChatPanel(model: AssistantModel, ui: AssistantState, active: Boolean
     var noticeOpen by remember(page) { mutableStateOf(false) }
     val noticeDescription = stringResource(R.string.assistant_notice_description, severity.label)
     val noticeState = stringResource(if (noticeOpen) R.string.assistant_expanded else R.string.assistant_collapsed)
-    val canChangeGrant = service != null && ready == null && !ui.reviewAgain && !ui.importRequested && ui.work == AssistantWork.IDLE
+    val canChangeGrant = service != null && !ui.importRequested && ui.work == AssistantWork.IDLE
     val dark = MaterialTheme.colorScheme.surface.luminance() < .5f
     val tint = when (severity) {
         NoticeLevel.INFO -> if (dark) Color(0xFF0C2D6B) else Color(0xFFDDF4FF)
@@ -253,6 +286,16 @@ private fun ChatPanel(model: AssistantModel, ui: AssistantState, active: Boolean
         NoticeLevel.ERROR -> if (dark) Color(0xFFFFC1BA) else Color(0xFFA40E26)
     }
     val draft = ui.composerId?.let(model::draft) ?: return
+    val ticket = ui.ticket
+    if (active && ui.confirming && ticket != null) PlannerAlertDialog(onDismissRequest = model::dismissApproval,
+        title = { Text(stringResource(R.string.assistant_confirm_version, ticket.planVersion)) },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text(stringResource(if (ui.enhanced) R.string.assistant_enhanced_review else R.string.assistant_review_only))
+            Text(ui.plan?.summary.orEmpty())
+        } }, dismissButton = { TextButton(onClick = model::dismissApproval) { Text(stringResource(R.string.assistant_cancel)) } },
+        confirmButton = { TextButton(onClick = { model.confirm(ticket) }, modifier = Modifier.testTag("assistant-confirm-apply")) {
+            Text(stringResource(R.string.assistant_apply))
+        } })
         Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 4.dp).testTag("assistant-sheet")) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -290,15 +333,14 @@ private fun ChatPanel(model: AssistantModel, ui: AssistantState, active: Boolean
                             if (!options || !canChangeGrant) {
                                 Text(help, style = MaterialTheme.typography.bodyMedium)
                                 if (service != null) Text(grantSummary(ui.grant), style = MaterialTheme.typography.bodyMedium)
+                                CheckRow(stringResource(R.string.assistant_strict_approval), ui.strictApproval) {
+                                    model.setStrictApproval(!ui.strictApproval)
+                                }
                             }
                         }
                     }
                     if (options && canChangeGrant) {
-                        CheckRow(stringResource(R.string.assistant_share_notes), ui.grant.notes) { model.setGrant(ui.grant.copy(notes = !ui.grant.notes)) }
-                        CheckRow(stringResource(R.string.assistant_share_reasons), ui.grant.reasons) { model.setGrant(ui.grant.copy(reasons = !ui.grant.reasons)) }
-                        CheckRow(stringResource(R.string.assistant_share_classes), ui.grant.courseDetails) { model.setGrant(ui.grant.copy(courseDetails = !ui.grant.courseDetails)) }
-                        ReadArea.entries.forEach { area -> CheckRow(area.label, area in ui.grant.extra) { model.setGrant(ui.grant.copy(extra =
-                            if (area in ui.grant.extra) ui.grant.extra - area else ui.grant.extra + area)) } }
+                        ScopeChoices(ui.grant, model::setGrant)
                     }
                 }
             }
@@ -309,14 +351,19 @@ private fun ChatPanel(model: AssistantModel, ui: AssistantState, active: Boolean
                     else -> stringResource(R.string.assistant_empty_hint)
                 }, live = true, requestedLine = ui.requestedPreview, reattach = if (active && canChangeGrant) ({ draft.add(listOf(AttachmentSource.SavedImage(it))) }) else null) { line ->
                 if (active && line.id == ui.eventId && ui.work == AssistantWork.IDLE) {
-                    if (ready != null) FlowRow {
+                    if (ready != null && ticket != null) FlowRow {
                         TextButton(onClick = model::cancel) { Text(stringResource(R.string.assistant_discard)) }
-                        ActionPill(stringResource(R.string.assistant_apply), { model.apply(ready.proposalId) }, Modifier.testTag("assistant-apply"), prominent = true)
+                        ActionPill(stringResource(R.string.assistant_apply), { model.requestApply(ticket) }, Modifier.testTag("assistant-apply"), prominent = true)
                     } else if (ui.reviewAgain) FlowRow {
                         TextButton(onClick = model::cancel) { Text(stringResource(R.string.assistant_discard)) }
                         ActionPill(stringResource(R.string.assistant_preview_again), model::refreshProposal)
                     }
                 }
+            }
+            if (ui.work == AssistantWork.IDLE && ui.plan != null && ready == null &&
+                ui.lines.none { it.id == ui.eventId && it.event != null }) FlowRow {
+                TextButton(onClick = model::cancel) { Text(stringResource(R.string.assistant_discard)) }
+                if (ui.reviewAgain) ActionPill(stringResource(R.string.assistant_preview_again), model::refreshProposal)
             }
             ui.message?.takeIf { !noticeOpen && (severity != NoticeLevel.INFO || ui.importRequested) }?.let {
                 Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
@@ -339,7 +386,6 @@ private fun ChatPanel(model: AssistantModel, ui: AssistantState, active: Boolean
                     Text(stringResource(R.string.assistant_processing), Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     TextButton(onClick = model::cancel) { Text(stringResource(R.string.assistant_cancel_request)) }
                 }
-                ready != null || ui.reviewAgain -> Unit
                 ui.importRequested -> Row {
                     val launch = rememberRouteLaunch("course-import")
                     ActionPill(stringResource(R.string.assistant_cancel), model::cancel)
@@ -347,7 +393,7 @@ private fun ChatPanel(model: AssistantModel, ui: AssistantState, active: Boolean
                         { launch.open { model.close(); onImport() } }, launch.modifier, prominent = true)
                 }
                 else -> MessageEditor(model, draft, page.scopeName(), model::send, active = active, openHistory = { openHistory(page) },
-                    historyOrigin = Modifier.paneOrigin(origins, "history"))
+                    historyOrigin = Modifier.paneOrigin(origins, "history"), recipient = service, changeGrant = model::setGrant)
             }
         }
 }
@@ -355,6 +401,7 @@ private fun ChatPanel(model: AssistantModel, ui: AssistantState, active: Boolean
 
 @Composable
 private fun grantSummary(grant: Disclosure): String {
+    if (grant == Disclosure.All) return stringResource(R.string.assistant_scope_all)
     val separator = stringResource(R.string.assistant_list_separator)
     val areas = buildList {
         add(stringResource(R.string.assistant_current_page))
@@ -367,4 +414,14 @@ private fun grantSummary(grant: Disclosure): String {
     }
     return stringResource(R.string.assistant_scope_summary, areas.joinToString(separator),
         if (fields.isEmpty()) stringResource(R.string.assistant_none) else fields.joinToString(separator))
+}
+
+@Composable
+private fun ScopeChoices(grant: Disclosure, change: (Disclosure) -> Unit) {
+    CheckRow(stringResource(R.string.assistant_share_notes), grant.notes) { change(grant.copy(notes = !grant.notes)) }
+    CheckRow(stringResource(R.string.assistant_share_reasons), grant.reasons) { change(grant.copy(reasons = !grant.reasons)) }
+    CheckRow(stringResource(R.string.assistant_share_classes), grant.courseDetails) { change(grant.copy(courseDetails = !grant.courseDetails)) }
+    ReadArea.entries.forEach { area -> CheckRow(area.label, area in grant.extra) {
+        change(grant.copy(extra = if (area in grant.extra) grant.extra - area else grant.extra + area))
+    } }
 }

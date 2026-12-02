@@ -62,6 +62,12 @@ class ConversationPaneMotionTest {
         list.performScrollToNode(hasText("Message 1"))
         ui.runOnIdle { rows.value += ChatLine(47, HistoryRole.USER, "My new turn") }
         awaitText("My new turn").assertIsDisplayed()
+        val reason = List(64) { "Step $it: keep the original time" }.joinToString("\n")
+        ui.runOnIdle { rows.value += ChatLine(48, HistoryRole.NOTICE, event = ChatEvent(ProposalStatus.PROPOSED, emptyList(), reason)) }
+        awaitText("变更预览 · 尚未写入").assertIsDisplayed()
+        list.performScrollToNode(hasText("Message 1"))
+        ui.runOnIdle { rows.value += ChatLine(49, HistoryRole.USER, "Revise only step 3") }
+        awaitText("Revise only step 3").assertIsDisplayed()
     }
 
     @Test fun listThreadAndBackKeepTheSameDialogAndTheRealScrolledRow() {

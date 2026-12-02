@@ -1,13 +1,14 @@
 package io.github.nakanomk.stacklife.assistant
 
+import io.github.nakanomk.stacklife.i18n.uiText
 import java.io.IOException
 import java.net.InetAddress
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.*
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -46,11 +47,17 @@ class ChatTransportTest {
         """{"choices":[{"finish_reason":"$finish","message":$message}]}"""
 
     @Test fun sendsOnlyAuthorizedBodyToPrefixedTlsEndpointAndProjectsAnswer() = runBlocking {
-        val cleanCall = """{"id":"call-1","type":"function","function":{"name":"planner_query","arguments":"{}"}}"""
-        val fullCall = """{"id":"call-1","type":"function","secret_extra":"discard","function":{"name":"planner_query","arguments":"{}","reasoning":"discard"}}"""
+        val arguments = """{ "kind" : "current", "note" : "\"引号\" \u0041" }"""
+        val wireArguments = JsonPrimitive(arguments)
+        val cleanCall = """{"id":"call-1","type":"function","function":{"name":"planner_query","arguments":$wireArguments}}"""
+        val fullCall = """{"id":"call-1","type":"function","secret_extra":"discard","function":{"name":"planner_query","arguments":$wireArguments,"reasoning":"discard"}}"""
         server.enqueue(MockResponse(body = reply("""{"role":"assistant","content":null,"tool_calls":[$fullCall],"reasoning":"discard"}""", "tool_calls")))
         val message = transport.complete(connection, messages, tools)
-        assertEquals(Json.parseToJsonElement("""{"role":"assistant","content":null,"tool_calls":[$cleanCall]}"""), message)
+        assertNull(message.content)
+        assertEquals(listOf(ModelToolCall("call-1", "planner_query", buildJsonObject {
+            put("kind", "current"); put("note", "\"引号\" A")
+        })), message.toolCalls)
+        assertEquals(Json.parseToJsonElement("""{"role":"assistant","content":null,"tool_calls":[$cleanCall]}"""), message.replay)
         val request = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
         assertNotNull(request.handshake)
         assertEquals("POST", request.method)
@@ -65,7 +72,8 @@ class ChatTransportTest {
         assertFalse(body.toString().contains(key))
         assertFalse(connection.toString().contains(key))
         server.enqueue(MockResponse(body = reply("""{"role":"assistant","content":"没有安排","reasoning_content":"discard"}""")))
-        assertEquals(Json.parseToJsonElement("""{"role":"assistant","content":"没有安排"}"""), transport.complete(connection, messages, tools))
+        assertEquals(ModelReply("没有安排", emptyList(), Json.parseToJsonElement("""{"role":"assistant","content":"没有安排"}""").jsonObject),
+            transport.complete(connection, messages, tools))
     }
 
     @Test fun streamsOrderedImagesOnlyOnLatestUserTurnIncludingToolRoundsAndImageOnly() = runBlocking {
@@ -246,18 +254,18 @@ class ChatTransportTest {
     }
 
     @Test fun cancellingWhileBodyArrivesCancelsTheActualCall() = runBlocking {
-        val reading = CountDownLatch(1)
-        val released = CountDownLatch(1)
+        val reading = CompletableDeferred<Unit>()
+        val released = CompletableDeferred<Unit>()
         val observer = object : EventListener() {
-            override fun responseBodyStart(call: Call) { reading.countDown() }
-            override fun callFailed(call: Call, ioe: IOException) { if (call.isCanceled()) released.countDown() }
+            override fun responseBodyStart(call: Call) { reading.complete(Unit) }
+            override fun callFailed(call: Call, ioe: IOException) { if (call.isCanceled()) released.complete(Unit) }
         }
         server.enqueue(MockResponse.Builder().body("x".repeat(4096)).throttleBody(32, 150, TimeUnit.MILLISECONDS).build())
         val observed = OpenAiTransport(client.newBuilder().eventListener(observer).build())
-        val work = launch(start = CoroutineStart.UNDISPATCHED) { observed.complete(connection, messages, tools) }
-        try { assertTrue("body read started", reading.await(5, TimeUnit.SECONDS)) }
+        val work = launch { observed.complete(connection, messages, tools) }
+        try { withTimeout(5_000) { reading.await() } }
         finally { work.cancelAndJoin() }
-        assertTrue("cancellation released the exchange before the body arrived", released.await(3, TimeUnit.SECONDS))
+        withTimeout(3_000) { released.await() }
     }
 
     @Test fun reportsHttpFailuresWithoutDisclosingBodiesOrKeysAndDoesNotReplay503() = runBlocking {
@@ -273,9 +281,13 @@ class ChatTransportTest {
     @Test fun rejectsPartialRefusedOversizedAndIncompatibleReplies() = runBlocking {
         val normal = """{"role":"assistant","content":"partial text"}"""
         val unknown = """{"role":"assistant","tool_calls":[{"type":"function","id":"1","function":{"name":"planner_commit","arguments":"{}"}}]}"""
+        fun call(arguments: String) = """{"id":"q","type":"function","function":{"name":"planner_query","arguments":${JsonPrimitive(arguments)}}}"""
+        fun toolReply(vararg calls: String) = reply("""{"role":"assistant","tool_calls":[${calls.joinToString(",")}]}""", "tool_calls")
         for (body in listOf(reply(normal, "length"), reply(normal, "content_filter"),
             reply("""{"role":"assistant","content":"wrong","refusal":"manufacturer message"}"""),
             reply(normal, "tool_calls"), reply(unknown, "tool_calls"), reply("""{"role":"assistant","content":"$key"}"""),
+            toolReply(call("{}"), call("{}")), toolReply(call("[]")), toolReply(call("{")),
+            toolReply(call("""{"nested":[{"private":"\u0066ixture-only-bearer"}]}""")),
             """{"output_text":"Responses only"}""", "{".repeat(3), "a".repeat(512 * 1024 + 1))) {
             server.enqueue(MockResponse(body = body))
             val error = runCatching { transport.complete(connection, messages, tools) }.exceptionOrNull()
@@ -288,7 +300,7 @@ class ChatTransportTest {
         server.enqueue(MockResponse.Builder().body("sensitive text").bodyDelay(1, TimeUnit.SECONDS).build())
         val short = OpenAiTransport(client.newBuilder().readTimeout(200, TimeUnit.MILLISECONDS).build())
         val error = runCatching { short.complete(connection, messages, tools) }.exceptionOrNull()
-        assertTrue(error is ChatProblem && "超时" in error.message.orEmpty())
+        assertTrue(error is ChatProblem && uiText("timed out", "超时") in error.message.orEmpty())
         assertFalse(error.toString().contains("sensitive"))
     }
 
@@ -297,6 +309,8 @@ class ChatTransportTest {
         val extra = Json.parseToJsonElement("""[{"type":"function","function":{"name":"planner_commit"}}]""").jsonArray
         assertTrue(runCatching { transport.complete(forged, messages, tools) }.exceptionOrNull() is ChatProblem)
         assertTrue(runCatching { transport.complete(connection, messages, extra) }.exceptionOrNull() is ChatProblem)
+        val duplicate = JsonArray(listOf(tools.first(), tools.first()))
+        assertTrue(runCatching { transport.complete(connection, messages, duplicate) }.exceptionOrNull() is ChatProblem)
         assertEquals(0, server.requestCount)
     }
 

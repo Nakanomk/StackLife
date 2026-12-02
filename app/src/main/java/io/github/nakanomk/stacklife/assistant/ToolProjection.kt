@@ -9,16 +9,20 @@ import java.time.ZoneId
 import kotlinx.serialization.json.*
 
 /** No generic model serialization: adding a domain field cannot accidentally disclose it. */
-internal class ToolProjection(private val grant: Disclosure, private val seen: ToolIds, private val offset: Int, private val limit: Int) {
+internal class ToolProjection(private val grant: Disclosure, private val seen: ToolIds, private val offset: Int, private val limit: Int,
+    private val trusted: Map<String, Set<String>> = emptyMap()) {
     private val rows = ArrayList<JsonElement>(limit)
     private var count = 0L
     private var clipped = false
 
-    // Share one cursor across sections of a day/graph. Project, and grant IDs, only for returned rows.
-    private inline fun <T> section(values: List<T>, encode: (T) -> JsonObject) {
+    private fun needs(kind: String, id: String?) = id != null && trusted[kind]?.contains(id) == true
+
+    // Only the private recheck ledger may reacquire the same stable IDs outside their old page offsets.
+    private inline fun <T> section(values: List<T>, matches: (T) -> Boolean = { false }, encode: (T) -> JsonObject) {
         val first = (offset.toLong() - count).coerceIn(0, values.size.toLong()).toInt()
         val end = (offset.toLong() + limit - count).coerceIn(0, values.size.toLong()).toInt()
         for (i in first until end) rows += encode(values[i])
+        if (trusted.isNotEmpty()) for (i in values.indices) if ((i < first || i >= end) && matches(values[i])) encode(values[i])
         count += values.size
     }
     private fun JsonObjectBuilder.field(name: String, value: String) {
@@ -30,6 +34,7 @@ internal class ToolProjection(private val grant: Disclosure, private val seen: T
     }
     private fun JsonObjectBuilder.id(key: String, value: String, disclosed: MutableSet<String>) {
         put(key, value); disclosed += value
+        seen.granted(key, value)
         if (disclosed === seen.tasks) seen.returnedTasks += value
     }
     private fun JsonObjectBuilder.interval(start: Long?, end: Long?, zone: ZoneId) {
@@ -70,6 +75,7 @@ internal class ToolProjection(private val grant: Disclosure, private val seen: T
         } }
     }
     private fun task(t: QueueTask, zone: ZoneId, kind: String = "task") = buildJsonObject {
+        seen.taskNames[t.id] = t.title.planLabel()
         put("kind", kind); id("taskId", t.id, seen.tasks); field("title", t.title); put("minutes", t.minutes)
         schedule(t.schedule,zone); defaults(t.scheduleDefaults)
         if (grant.notes) field("notes", t.notes)
@@ -94,18 +100,29 @@ internal class ToolProjection(private val grant: Disclosure, private val seen: T
         // Never send source rows, conflict labels, or other attendees' data.
     }
 
+    fun planning(facts: PlanningFacts): JsonObject = buildJsonObject {
+        put("contextId", facts.id); put("revision", facts.revision)
+        put("fromDate", facts.window.from.toString()); put("throughDate", facts.window.through.toString()); put("zone", facts.window.zone.id)
+        section(facts.tray, { needs("taskId", it.id) }) { task(it, facts.window.zone) }
+        put("busyCount", facts.busy.size); put("busyTruncated", facts.busy.size > 128)
+        putJsonArray("busy") { for (i in 0 until minOf(128, facts.busy.size)) add(buildJsonObject {
+            val b = facts.busy[i]; interval(b.startMillis, b.endMillis, facts.window.zone)
+        }) }
+        pageFields()
+    }
+
     fun project(target: AssistantPage, query: PlannerQuery, result: QueryResult, nodeOnly: Boolean): JsonObject = buildJsonObject {
         val zone = (target as? AssistantPage.Day)?.zone ?: ZoneId.systemDefault()
         when (query) {
-            PlannerQuery.Countdowns -> section((result as CountdownsView).items, ::countdown)
+            PlannerQuery.Countdowns -> section((result as CountdownsView).items, { needs("countdownId", it.id) }, ::countdown)
             is PlannerQuery.Countdown -> section(listOf(requireNotNull((result as CountdownView).value) {
-                uiText("The countdown no longer exists.", "倒数日已不存在。") }), ::countdown)
-            PlannerQuery.Queue -> section((result as QueueView).tasks) { task(it, zone) }
+                uiText("The countdown no longer exists.", "倒数日已不存在。") }), encode = ::countdown)
+            PlannerQuery.Queue -> section((result as QueueView).tasks, { needs("taskId", it.id) }) { task(it, zone) }
             is PlannerQuery.Task -> {
                 val t = requireNotNull((result as TaskView).task) { uiText("The task does not exist or is outside this scope.", "任务不存在或已不在此范围。") }
                 section(listOf(t)) { task(it, zone) }
             }
-            PlannerQuery.Frames -> section((result as FrameIndex).frames) { f -> buildJsonObject {
+            PlannerQuery.Frames -> section((result as FrameIndex).frames, { needs("frameId", it.id) }) { f -> buildJsonObject {
                 id("frameId", f.id, seen.frames); put("originalCount", f.originalCount); put("remaining", f.remaining)
                 put("savedAt", Instant.ofEpochMilli(f.savedAtMillis).toString()); if (grant.reasons) field("reason", if (f.source == FrameSource.SWAP) swapReason() else f.reason)
             } }
@@ -113,7 +130,7 @@ internal class ToolProjection(private val grant: Disclosure, private val seen: T
                 val f = requireNotNull((result as FrameDetailResult).frame) { uiText("The frame does not exist.", "栈帧不存在。") }
                 id("frameId", f.id, seen.frames); put("remaining", f.remaining)
                 if (grant.reasons) field("reason", if (f.source == FrameSource.SWAP) swapReason() else f.reason)
-                section(f.items) { item -> buildJsonObject {
+                section(f.items, { it.restorable && needs("taskId", it.taskId) }) { item -> buildJsonObject {
                     // History is not a capability to modify a task that has since left this frame.
                     if (item.restorable) id("taskId", item.taskId, seen.tasks)
                     val live = item.current
@@ -126,20 +143,20 @@ internal class ToolProjection(private val grant: Disclosure, private val seen: T
             is PlannerQuery.Day -> {
                 val day = result as DayPlan
                 put("date", day.day.date.toString()); put("zone", zone.id)
-                section(day.occurrences) { o ->
+                section(day.occurrences, { needs("taskId", it.taskId) || needs("scheduleId", (it.key as? OccurrenceKey.Schedule)?.scheduleId) }) { o ->
                     if (o.course != null) course(o.course, zone) else buildJsonObject {
                         put("kind", if (o.role != null) "routine" else "event")
                         id("scheduleId",(o.key as OccurrenceKey.Schedule).scheduleId,seen.schedules)
-                        o.taskId?.let { id("taskId",it,seen.tasks) }
+                        o.taskId?.let { id("taskId",it,seen.tasks); seen.taskNames[it] = o.title.planLabel() }
                         put("occurrenceId",seen.disclose(o.key)); field("title",o.title)
                         put("daily",o.repeatRule?.let { it.unit == RepeatUnit.DAILY && it.every == 1 } == true); o.repeatRule?.let { put("rule",it.wire()) }; put("point",o.point); put("completed",o.completed)
                         interval(o.startMillis,o.endMillis,zone)
                         if (grant.notes) field("notes",o.notes)
                     }
                 }
-                section(day.tray) { task(it, zone, "tray") }
+                section(day.tray, { needs("taskId", it.id) }) { task(it, zone, "tray") }
             }
-            PlannerQuery.Graphs -> section((result as GraphList).graphs) { g -> buildJsonObject {
+            PlannerQuery.Graphs -> section((result as GraphList).graphs, { needs("graphId", it.id) }) { g -> buildJsonObject {
                 id("graphId", g.id, seen.graphs); field("title", g.title)
             } }
             is PlannerQuery.Graph -> {
@@ -149,8 +166,8 @@ internal class ToolProjection(private val grant: Disclosure, private val seen: T
                 val selectedNode = selected?.let { id -> requireNotNull(data.nodes.find { it.id == id }) { uiText("The selected node does not exist.", "选中的节点不存在。") } }
                 id("graphId", graph.id, seen.graphs); field("title", graph.title)
                 if (selectedNode != null) id("selectedNodeId", selectedNode.id, seen.nodes)
-                if (nodeOnly) section(listOf(requireNotNull(selectedNode)), ::node) else {
-                    section(data.nodes, ::node); section(data.edges) { e -> buildJsonObject {
+                if (nodeOnly) section(listOf(requireNotNull(selectedNode)), encode = ::node) else {
+                    section(data.nodes, { needs("nodeId", it.id) }, ::node); section(data.edges) { e -> buildJsonObject {
                         put("kind", "edge"); id("from", e.from, seen.nodes); id("to", e.to, seen.nodes)
                     } }
                 }
@@ -158,13 +175,14 @@ internal class ToolProjection(private val grant: Disclosure, private val seen: T
             is PlannerQuery.Goal -> {
                 val goal = result as GoalOrder
                 require(goal.error == null && goal.nodes.isNotEmpty()) { uiText("No ordered goal list could be found in this graph.", "该图中找不到可排序的目标清单。") }
-                id("graphId", query.graphId, seen.graphs); id("goalId", query.goalId, seen.nodes); section(goal.nodes, ::node)
+                id("graphId", query.graphId, seen.graphs); id("goalId", query.goalId, seen.nodes); section(goal.nodes, { needs("nodeId", it.id) }, ::node)
             }
-            PlannerQuery.Terms -> section((result as Terms).terms) { term -> buildJsonObject {
+            PlannerQuery.Terms -> section((result as Terms).terms, { needs("termId", it.id) || needs("sources", it.id) }) { term -> buildJsonObject {
                 id("termId", term.id, seen.terms); put("weeks", term.weeks); put("firstMonday", term.firstMonday.toString())
                 if (grant.courseDetails) {
                     val imports = result.importedSources[term.id].orEmpty()
                     seen.sources[term.id] = imports.toSet()
+                    seen.granted("sources", term.id)
                     put("importSources", buildJsonArray { imports.forEach { add(it) } })
                 }
             } }
@@ -182,6 +200,7 @@ internal class ToolProjection(private val grant: Disclosure, private val seen: T
                     val fields = group.project(settings.appearance)
                     val projected = if (group != AppearanceGroup.MATERIAL) fields else {
                         seen.material = settings.appearance
+                        seen.granted("group", "material")
                         JsonObject(fields + mapOf("background" to seen.projectedPhoto(fields.getValue("background").jsonObject),
                             "pageBackgrounds" to JsonObject(fields.getValue("pageBackgrounds").jsonObject.mapValues { seen.projectedPhoto(it.value.jsonObject) })))
                     }
@@ -206,6 +225,10 @@ internal class ToolProjection(private val grant: Disclosure, private val seen: T
             PlannerQuery.Workspace -> error(uiText("The assistant cannot read the entire workspace.", "不允许通过助理读取整个工作台。"))
             is PlannerQuery.CourseWeeks -> error(uiText("Course detail recurrence is a local-only read.", "课程详情的重复范围仅在本机读取。"))
         }
+        pageFields()
+    }
+
+    private fun JsonObjectBuilder.pageFields() {
         put("rows", JsonArray(rows)); put("offset", offset); put("total", count)
         when {
             offset.toLong() + rows.size < count -> { put("nextOffset", offset + rows.size); put("message", uiText("More items are available. Query the next page with nextOffset.", "还有未返回的条目；使用 nextOffset 查询下一页。")) }

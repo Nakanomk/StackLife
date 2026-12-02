@@ -1,7 +1,6 @@
 package io.github.nakanomk.stacklife.assistant
 
 import io.github.nakanomk.stacklife.i18n.uiText
-import io.github.nakanomk.stacklife.planner.PlannerCommand
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.serialization.Serializable
@@ -122,9 +121,13 @@ private fun legacyPage(scope: String): AssistantPage? {
 }
 
 internal data class Disclosure(val extra: Set<ReadArea> = emptySet(), val notes: Boolean = false,
-    val reasons: Boolean = false, val courseDetails: Boolean = false)
+    val reasons: Boolean = false, val courseDetails: Boolean = false) {
+    companion object {
+        val All = Disclosure(ReadArea.entries.toSet(), notes = true, reasons = true, courseDetails = true)
+    }
+}
 
 internal sealed interface ToolPlan {
-    data class Commands(val commands: List<PlannerCommand>) : ToolPlan
+    data class Commands(val plan: AssistantPlan) : ToolPlan
     data object OpenImporter : ToolPlan
 }
