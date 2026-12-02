@@ -176,19 +176,13 @@ class AppearanceBenchmark(private val glass: Boolean) {
                     }
                 }
                 if (scene != null) {
-                    mainWindow = device.tag("assistant-input").windowId
                     if (iteration == 0) {
-                        // Exercise the identical transition and data once outside all five measured traces.
-                        device.prepare(); device.action()
-                        if (restart) {
-                            // The offline entry consumes its editor session. Start the timed samples
-                            // with a clean Activity; wait for the seeded surface before capturing.
-                            killProcess()
-                            device.launchAssistantFixture()
-                            device.tag("queue"); device.await("first task", firstTask)
-                            mainWindow = device.tag("assistant-input").windowId
-                            device.settle("navigation-capsule")
-                        } else device.reset()
+                        mainWindow = device.tag("assistant-input").windowId
+                        // Warm up in the same Activity used for all five samples.
+                        device.prepare(); device.action(); device.reset()
+                    }
+                    check(device.tag("assistant-input").windowId == mainWindow) {
+                        "$scene did not return to the Activity used for warmup"
                     }
                     device.recordMainLayers(scene, iteration++)
                 }
@@ -334,10 +328,11 @@ class AppearanceBenchmark(private val glass: Boolean) {
         }, 5_000)) { "Unsettled $label in $TARGET" }
     }
 
-    @Test fun assistantPanelOpen() = measure(assistant = true, restart = true, scene = "assistantPanelOpen", prepare = { preparePanel() }) {
+    @Test fun assistantPanelOpen() = measure(assistant = true, scene = "assistantPanelOpen",
+        reset = { closePanel() }, prepare = { preparePanel() }) {
         openPanel()
     }
-    @Test fun assistantPanelClose() = measure(assistant = true, restart = true, scene = "assistantPanelClose", prepare = { preparePanel(); openPanel() }) {
+    @Test fun assistantPanelClose() = measure(assistant = true, scene = "assistantPanelClose", prepare = { preparePanel(); openPanel() }) {
         closePanel()
     }
     @Test fun assistantPlanBrowse() = measure(assistant = true, scene = "assistantPlanBrowse", reset = {
