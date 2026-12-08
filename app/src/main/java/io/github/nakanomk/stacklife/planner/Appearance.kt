@@ -70,6 +70,7 @@ data class Appearance(
     val edgeHaptics: HapticLevel = HapticLevel.LIGHT,
     val showNavLabels: Boolean = true,
     val frostedGlass: Boolean = false,
+    val fullScreenSwipeBack: Boolean = false,
 ) {
     init {
         require(seed.length == 7 && seed.first() == '#' && seed.drop(1).all { it in '0'..'9' || it in 'A'..'F' }) { uiText("Use #RRGGBB for the seed color.", "种子色须为 #RRGGBB。") }

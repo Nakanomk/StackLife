@@ -11,6 +11,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppearancePersistenceTest {
+    @Test fun contentSwipeNeedsAnExplicitChoiceAndResetsWithMotionSettingsOnly() {
+        val legacy = decodeAppearance("""{"compact":true}""")
+        assertFalse(legacy.fullScreenSwipeBack)
+        val enabled = AppearanceFields(AppearanceGroup.MATERIAL, buildJsonObject {
+            put("fullScreenSwipeBack", JsonPrimitive(true))
+        }).applyTo(legacy)
+        assertEquals(legacy.copy(fullScreenSwipeBack = true), decodeAppearance(encodeAppearance(enabled)))
+        assertTrue(AppearanceFields(AppearanceGroup.LAYOUT, null).applyTo(enabled).fullScreenSwipeBack)
+        assertEquals(legacy, AppearanceFields(AppearanceGroup.MATERIAL, null).applyTo(enabled))
+    }
+
     @Test fun wheelDefaultsOnlyFillAbsentFieldsAndLayoutReset() {
         assertEquals(DayScrollEffect.WHEEL, decodeAppearance("{}").dayScrollEffect)
         val flat = decodeAppearance("""{"dayScrollEffect":"FLAT","glass":false}""")

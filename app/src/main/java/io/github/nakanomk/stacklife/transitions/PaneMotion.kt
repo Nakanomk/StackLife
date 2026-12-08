@@ -85,6 +85,7 @@ internal fun <T : Any> PaneMotion(
     val id = originKey(page)
     val parentId = parent?.let(originKey)
     val canPop = front && parentId != null && onBack != null
+    if (canPop) ChildOwnsPageSwipeBack()
     // A Kotlin local ::back can compare equal across pages even though it captured a
     // different return parent. Keep the invocation target by identity, not by equals.
     val backTarget = remember { mutableStateOf<(() -> Unit)?>(null, referentialEqualityPolicy()) }

@@ -1,0 +1,23 @@
+StackLife — system Back ownership and sheet-window gesture
+
+BiliPai (jay3-yy and contributors), revision 6f33ca1e9d769619f65e84cbb4627e09d9ad3230. GPL-3.0. Full license: StackLife-GPL-3.0-or-later.txt in this directory.
+https://github.com/jay3-yy/BiliPai/blob/6f33ca1e9d769619f65e84cbb4627e09d9ad3230/LICENSE
+https://github.com/jay3-yy/BiliPai/blob/6f33ca1e9d769619f65e84cbb4627e09d9ad3230/design-system/src/main/java/com/android/purebilibili/core/ui/AppSheetComponents.kt#L259-L296
+https://github.com/jay3-yy/BiliPai/blob/6f33ca1e9d769619f65e84cbb4627e09d9ad3230/design-system/src/main/java/com/android/purebilibili/core/ui/AppSheetComponents.kt#L770-L816
+https://github.com/jay3-yy/BiliPai/blob/6f33ca1e9d769619f65e84cbb4627e09d9ad3230/app/src/main/java/com/android/purebilibili/navigation3/BiliPaiNavDisplayHost.kt#L1447-L1458
+
+transitions/SheetBackMotion.kt ports the Material sheet's bottom-centered scale, downward travel, snap while tracking and spring on release. appearance/PlannerPopups.kt registers the handler on the sheet window and uses its existing hide action. A nested editor owns its own Back and a blocked operation cannot dismiss the sheet. StackLife's existing motion preference turns off this transform. transitions/BiliStackDisplay.kt adapts the commit-only entry handler for reduced motion: the scene does not seek; replacing the originating stack cancels the old request. No additional activity-wide callback or manufacturer metadata is installed.
+
+The separate miuix-navigation module is Apache-2.0 (Copyright 2026, compose-miuix-ui contributors). Full license and the vendored version: BiliPai-miuix-navigation-Apache-2.0.txt. StackLife applies its foreground-entry child dispatcher to retained pager pages: only the selected page contributes back handlers to the window.
+https://github.com/jay3-yy/BiliPai/blob/6f33ca1e9d769619f65e84cbb4627e09d9ad3230/miuix-navigation/src/main/java/top/yukonga/miuix/kmp/nav/core/NavDisplay.kt#L941-L951
+
+Guarded commits: BiliPai's window handler restores its presentation if a requested close leaves the content mounted (AppDialogPredictiveBackHandler.onBackCompleted, GPL-3.0). This behavior is adapted, not its implementation. In the vendored Apache-2.0 navigation driver, StackLife checks the live path after applying the pane state and uses the existing gesture's cancel spring if the path did not change. It does not replay the committed action.
+https://github.com/jay3-yy/BiliPai/blob/6f33ca1e9d769619f65e84cbb4627e09d9ad3230/design-system/src/main/java/com/android/purebilibili/core/ui/AppDialogPredictiveBack.kt#L102-L127
+
+In-page swipe back: BiliPai v0.12.3 (build 648), revision 81c03b24fec75a0b07fafc6e9809fd191c117021, jay3-yy and contributors, GPL-3.0. StackLife ports the off-by-default preference, the navigation host's layout-direction and enabled checks, and the opt-in per-entry registration. See StackLife-GPL-3.0-or-later.txt for the full license.
+https://github.com/jay3-yy/BiliPai/blob/81c03b24fec75a0b07fafc6e9809fd191c117021/app/src/main/java/com/android/purebilibili/navigation3/BiliPaiNavDisplayHost.kt#L1103-L1115
+https://github.com/jay3-yy/BiliPai/blob/81c03b24fec75a0b07fafc6e9809fd191c117021/app/src/main/java/com/android/purebilibili/navigation3/BiliPaiNavEntryProvider.kt#L26-L99
+https://github.com/jay3-yy/BiliPai/blob/81c03b24fec75a0b07fafc6e9809fd191c117021/app/src/main/java/com/android/purebilibili/core/store/navigation/NavigationSettingsStore.kt#L320-L328
+https://github.com/jay3-yy/BiliPai/blob/81c03b24fec75a0b07fafc6e9809fd191c117021/app/src/main/java/com/android/purebilibili/feature/settings/screen/AnimationSettingsScreen.kt#L932-L949
+The existing miuix-navigation gesture recognizer and arbitration remain Apache-2.0. No system gesture exclusion or vendor API is used for this input.
+https://github.com/jay3-yy/BiliPai/blob/81c03b24fec75a0b07fafc6e9809fd191c117021/miuix-navigation/src/main/java/top/yukonga/miuix/kmp/nav/gesture/NavSwipeDismiss.kt

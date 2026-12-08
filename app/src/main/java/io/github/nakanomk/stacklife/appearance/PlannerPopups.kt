@@ -4,7 +4,10 @@ import androidx.compose.ui.res.stringResource
 import io.github.nakanomk.stacklife.R
 
 import android.content.res.Configuration
-import androidx.activity.compose.BackHandler
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
+import io.github.nakanomk.stacklife.transitions.sheetBackMotion
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -207,7 +210,9 @@ internal fun PlannerModalBottomSheet(onDismissRequest: () -> Unit, nested: Boole
         }
         Unit
     }
+    val windowBackState = rememberNavigationEventState(NavigationEventInfo.None)
     ModalBottomSheet(onDismissRequest = { if (dismissible.value) requestDismiss() },
+        modifier = sheetBackMotion(windowBackState, canDismiss && !nested),
         sheetState = sheetState, shape = sheetShape, containerColor = Color.Transparent,
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false, shouldDismissOnClickOutside = !nested && canDismiss),
         sheetGesturesEnabled = true, contentColor = MaterialTheme.colorScheme.onSurface, dragHandle = null, contentWindowInsets = { WindowInsets(0) }) {
@@ -216,7 +221,7 @@ internal fun PlannerModalBottomSheet(onDismissRequest: () -> Unit, nested: Boole
         val view = LocalView.current
         val windowBack = remember(view) { view.findViewTreeNavigationEventDispatcherOwner() }
         ProvideNavEntryBackScope(windowBack) {
-            BackHandler(onBack = close)
+            NavigationBackHandler(state = windowBackState, onBackCompleted = close)
             val inputWindow = remember(sheetState) { PlatformTextInputInterceptor { request, next ->
                 // A dialog has its own insets dispatch. Expand before the IME covers the
                 // half-height footer, not after a visibility notification from the other window.

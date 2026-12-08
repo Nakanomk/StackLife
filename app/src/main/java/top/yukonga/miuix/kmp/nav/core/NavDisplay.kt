@@ -503,8 +503,8 @@ private fun NavDisplayLayout(
     val predictiveBackOwnership = remember { PredictiveBackOwnership() }
     val predictiveBackSessions = remember { mutableMapOf<Long, PredictiveBackSession>() }
     val pointerGestureStack = remember { arrayOfNulls<List<Any>>(1) }
-    val cancelPredictiveBack: (Long) -> Unit = cancel@{ sessionId ->
-        val session = predictiveBackSessions.remove(sessionId) ?: return@cancel
+    var pendingCommit by remember { mutableStateOf<PredictiveBackSession?>(null) }
+    val restorePredictiveBack: (PredictiveBackSession) -> Unit = cancel@{ session ->
         // A delayed terminal callback from an older session must not settle or release the
         // newer predictive gesture that currently owns the shared driver.
         if (!predictiveBackOwnership.release(session.ownershipLease)) return@cancel
@@ -535,6 +535,9 @@ private fun NavDisplayLayout(
             }
         }
     }
+    val cancelPredictiveBack: (Long) -> Unit = { sessionId ->
+        predictiveBackSessions.remove(sessionId)?.let(restorePredictiveBack)
+    }
     val commitPredictiveBack: (Long) -> Unit = commit@{ sessionId ->
         val session = predictiveBackSessions[sessionId] ?: return@commit
         if (session.stack != latestStack.value) {
@@ -552,7 +555,20 @@ private fun NavDisplayLayout(
         try {
             currentOnBack.value()
         } finally {
-            predictiveBackOwnership.release(session.ownershipLease)
+            if (session.stack != latestStack.value) predictiveBackOwnership.release(session.ownershipLease)
+            else pendingCommit = session
+        }
+    }
+    // A guarded close can leave the same page mounted. A pane can also accept the
+    // close but publish its new path only in composition. Inspect the applied stack,
+    // not a timeout; only the originating gesture can restore the shared driver.
+    pendingCommit?.let { session ->
+        SideEffect {
+            if (pendingCommit === session) {
+                pendingCommit = null
+                if (session.stack == latestStack.value) restorePredictiveBack(session)
+                else predictiveBackOwnership.release(session.ownershipLease)
+            }
         }
     }
     PredictiveBackHandlerWithSessions(

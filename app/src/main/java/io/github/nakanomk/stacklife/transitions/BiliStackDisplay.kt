@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Adapted from BiliPai navigation3/BiliPaiAndroidXNavDisplay.kt, c7f835b34d8323358be57be298f86f29fecb53c8.
+// Page swipe registration: BiliPaiNavDisplayHost.kt:1103–1115 and BiliPaiNavEntryProvider.kt:26–99
+// at 81c03b24fec75a0b07fafc6e9809fd191c117021. The vendored NavMotionLayout owns the gesture.
 package io.github.nakanomk.stacklife.transitions
 
 import androidx.compose.animation.EnterTransition
@@ -8,11 +10,15 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.util.fastRoundToInt
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -21,13 +27,17 @@ import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.rememberDecoratedNavEntries
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
-import androidx.navigation3.scene.NavigationBackHandler
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState as rememberBackState
 import androidx.navigation3.scene.Scene
 import androidx.navigation3.scene.SceneStrategy
 import androidx.navigation3.scene.rememberNavigationEventState
 import androidx.navigation3.scene.rememberSceneState
 import androidx.navigation3.ui.NavDisplay
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
+import io.github.nakanomk.stacklife.appearance.LocalAppearance
+import top.yukonga.miuix.kmp.nav.core.NAV_SWIPE_DISMISS_METADATA_KEY
 import top.yukonga.miuix.kmp.nav.core.NavDisplayEffects
 import top.yukonga.miuix.kmp.nav.core.NavEntryBuilder
 import top.yukonga.miuix.kmp.nav.core.NavMotionLayout
@@ -36,9 +46,25 @@ import top.yukonga.miuix.kmp.nav.core.NAV_TRANSITION_METADATA_KEY
 import top.yukonga.miuix.kmp.nav.core.NavEntry as MotionEntry
 import top.yukonga.miuix.kmp.nav.transition.NavMotion
 import top.yukonga.miuix.kmp.nav.transition.NavSettleSpec
+import top.yukonga.miuix.kmp.nav.transition.NavSwipeDirection
 import top.yukonga.miuix.kmp.nav.transition.NavTransition
 import top.yukonga.miuix.kmp.nav.transition.NavTransitionScope
 import top.yukonga.miuix.kmp.nav.transition.navGraphicsTransition
+
+/** BiliPai's per-entry allowlist: never inherit full-screen swipe on an unclassified route. */
+internal interface PageSwipeBackRoute : NavKey
+
+private val LocalPageSwipeBlockers = compositionLocalOf<MutableIntState?> { null }
+
+/** Separate dialog windows already own touch. A child in the same window must opt its parent out. */
+@Composable
+internal fun ChildOwnsPageSwipeBack() {
+    val blockers = LocalPageSwipeBlockers.current ?: return
+    if (LocalFrontEntry.current) DisposableEffect(blockers) {
+        blockers.intValue++
+        onDispose { blockers.intValue-- }
+    }
+}
 
 private val LocalStackSceneContent = compositionLocalOf<@Composable (() -> Unit) -> Unit> {
     error("The stack scene requires its display")
@@ -89,13 +115,17 @@ private class ContainerBoundary(private val leaving: () -> Boolean) : NavTransit
 internal fun <K : Any> ContainerMotionLayout(
     routes: List<K>, live: List<K>, back: () -> Unit, modifier: Modifier,
     entryContent: (Any) -> (@Composable (Any) -> Unit),
+    swipeBackDirection: NavSwipeDirection = NavSwipeDirection.None,
 ) {
     val latestLive = rememberUpdatedState(live)
     val boundaries = remember(routes) { HashMap<Any, ContainerBoundary>(routes.size) }
     for (route in routes) boundaries[route] = key(route) { remember { ContainerBoundary { route !in latestLive.value } } }
-    val registration: NavEntryBuilder.() -> Unit = remember(routes, entryContent) { {
+    val registration: NavEntryBuilder.() -> Unit = remember(routes, entryContent, swipeBackDirection) { {
         for (route in routes) register(route::class) { k ->
-            MotionEntry(k, k, mapOf(NAV_TRANSITION_METADATA_KEY to boundaries.getValue(k)), entryContent(k))
+            MotionEntry(k, k, mapOf(
+                NAV_TRANSITION_METADATA_KEY to boundaries.getValue(k),
+                NAV_SWIPE_DISMISS_METADATA_KEY to if (k is PageSwipeBackRoute) swipeBackDirection else NavSwipeDirection.None,
+            ), entryContent(k))
         }
     } }
     NavMotionLayout(routes = routes, liveBackStack = live, modifier = modifier, onBack = back,
@@ -114,6 +144,12 @@ internal fun BiliStackDisplay(
     val latestContent = rememberUpdatedState(content)
     val entryContent: @Composable (NavKey) -> Unit = remember { { route -> latestContent.value(route) } }
     val routes = backStack.toList()
+    val swipeBlockers = if (enabled && routes.last() is PageSwipeBackRoute && LocalAppearance.current.fullScreenSwipeBack)
+        remember { mutableIntStateOf(0) } else null
+    val swipeBackDirection = if (swipeBlockers?.intValue == 0) when (LocalLayoutDirection.current) {
+        LayoutDirection.Ltr -> NavSwipeDirection.LeftToRight
+        LayoutDirection.Rtl -> NavSwipeDirection.RightToLeft
+    } else NavSwipeDirection.None
     // The AndroidX saveable owner belongs to the entry, not to the selected motion mode.
     val decorator = rememberSaveableStateHolderNavEntryDecorator<NavKey>()
     val entries = rememberDecoratedNavEntries(routes, remember(decorator) { listOf(decorator) }) { route ->
@@ -129,7 +165,13 @@ internal fun BiliStackDisplay(
     val dispatcher = rememberNavEntryDispatcherOwner(LocalFrontEntry.current, checkNotNull(LocalNavigationEventDispatcherOwner.current))
     val sceneContent: @Composable (() -> Unit) -> Unit = { sceneOnBack ->
         if (!enabled) {
-            // No settling presentation or departed input surface when motion is disabled.
+            // As in BiliPai's ProvideBiliPaiMotionEntry, consume completion without seeking
+            // NavDisplay. Replacing the initiating entry cancels its in-flight gesture.
+            key(routes) {
+                NavigationBackHandler(rememberBackState(NavigationEventInfo.None), isBackEnabled = routes.size > 1) {
+                    if (routes == backStack) sceneOnBack()
+                }
+            }
             sceneEntries.last().Content()
         } else {
             // adoptFrom compares the content function by identity. Rebuilding every wrapper when
@@ -148,13 +190,13 @@ internal fun BiliStackDisplay(
             // Each retained page owns its lifecycle ceiling and back scope. The fixed scene's
             // transient lifecycle must not stall them when the logical stack changes.
             CompositionLocalProvider(LocalLifecycleOwner provides windowLifecycleOwner) {
-                ContainerMotionLayout(routes, backStack, sceneOnBack, Modifier.fillMaxSize(), pageContent)
+                ContainerMotionLayout(routes, backStack, sceneOnBack, Modifier.fillMaxSize(), pageContent, swipeBackDirection)
             }
         }
     }
     // With motion enabled, only NavMotionLayout registers a handler for this stack.
-    CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides dispatcher, LocalStackSceneContent provides sceneContent) {
-        if (!enabled) NavigationBackHandler(sceneState, eventState, onBackCompleted = onBack)
+    CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides dispatcher, LocalStackSceneContent provides sceneContent,
+        LocalPageSwipeBlockers provides swipeBlockers) {
         NavDisplay(
             sceneState = sceneState,
             navigationEventState = eventState,

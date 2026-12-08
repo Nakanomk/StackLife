@@ -53,6 +53,7 @@ internal enum class AppearanceGroup(val key: String, val fields: Map<String, () 
         "background" to { uiText("Global background", "全局背景") }, "pageBackgrounds" to { uiText("Page backgrounds", "逐页背景") },
         "showCourseGrid" to { uiText("Timetable grid lines", "课表辅助线") },
         "courseTextOutline" to { uiText("Outline class text", "课程文字描边") },
+        "fullScreenSwipeBack" to { uiText("Swipe back inside pages", "页内侧滑返回") },
         "reduceMotion" to { uiText("Reduce motion", "减弱动效") }, "reduceTransparency" to { uiText("Reduce transparency", "减少透明度") }, "highContrast" to { uiText("High contrast", "增强对比") }, "haptics" to { uiText("System haptics", "随系统触感") },
         "navigationHaptics" to { uiText("Navigation feedback", "切换触感") }, "edgeHaptics" to { uiText("Scroll boundary feedback", "滑动边缘触感") }));
 
