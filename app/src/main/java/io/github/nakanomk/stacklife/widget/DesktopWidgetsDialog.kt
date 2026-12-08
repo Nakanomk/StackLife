@@ -48,16 +48,19 @@ private val WidgetKind.label get() = when (this) {
     WidgetKind.TODAY -> R.string.widget_today
     WidgetKind.WEEK -> R.string.widget_week
     WidgetKind.TIMELINE -> R.string.widget_timeline
+    WidgetKind.TIP -> R.string.widget_tip
 }
 private val WidgetKind.description get() = when (this) {
     WidgetKind.TODAY -> R.string.widget_today_description
     WidgetKind.WEEK -> R.string.widget_week_description
     WidgetKind.TIMELINE -> R.string.widget_timeline_description
+    WidgetKind.TIP -> R.string.widget_tip_description
 }
 private val WidgetKind.previewLayout get() = when (this) {
     WidgetKind.TODAY -> R.layout.widget_preview_today
     WidgetKind.WEEK -> R.layout.widget_preview_week
     WidgetKind.TIMELINE -> R.layout.widget_preview_timeline
+    WidgetKind.TIP -> R.layout.widget_preview_tip
 }
 
 /** Picker previews are public examples, never user titles or locations. Accepted previews are sent
@@ -103,7 +106,7 @@ internal object WidgetPreviews {
                 setTextViewText(id, clock.format(start) + (if (kind == WidgetKind.TIMELINE) " · " else "–") + detail)
             }
             example(R.id.widget_preview_time_1, 9, 30)
-            example(R.id.widget_preview_time_2, 11, 45)
+            if (kind != WidgetKind.TIP) example(R.id.widget_preview_time_2, 11, 45)
             if (kind == WidgetKind.WEEK) {
                 setInt(R.id.widget_preview_swatch_1, "setBackgroundColor", courseColor("Example", 0).toArgb())
                 setInt(R.id.widget_preview_swatch_2, "setBackgroundColor", courseColor("Example", 1).toArgb())
@@ -161,6 +164,7 @@ private fun LocalWidgetPreview(kind: WidgetKind) {
                     WidgetKind.TODAY -> api.widgetDay(now, zone)
                     WidgetKind.WEEK -> api.widgetWeek(api.observe(PlannerQuery.Terms).first() as Terms, null, now, zone)
                     WidgetKind.TIMELINE -> api.widgetTimeline(now, zone, null, timelineCapacity(options, scale))
+                    WidgetKind.TIP -> api.widgetTip(now, zone)
                 }
                 widgetViews(context, AppWidgetManager.INVALID_APPWIDGET_ID, options, snapshot, now.toEpochMilli())
             }) } catch (cancel: CancellationException) { throw cancel } catch (e: Exception) { Result.failure(e) }

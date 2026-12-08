@@ -36,6 +36,7 @@ import kotlinx.coroutines.withTimeout
 class TodayWidgetProvider : ScheduleWidgetProvider()
 class WeekWidgetProvider : ScheduleWidgetProvider()
 class TimelineWidgetProvider : ScheduleWidgetProvider()
+class TipWidgetProvider : ScheduleWidgetProvider()
 
 abstract class ScheduleWidgetProvider : AppWidgetProvider() {
     private fun update(context: Context) = WorkspaceWidgets.schedule(context.applicationContext, goAsync())
@@ -81,6 +82,7 @@ class WidgetRefreshReceiver : BroadcastReceiver() {
         val manager = AppWidgetManager.getInstance(context)
         val provider = manager.getAppWidgetInfo(id)?.provider ?: return
         val kind = WidgetKind.entries.singleOrNull { provider == ComponentName(context, it.provider) } ?: return
+        if (kind == WidgetKind.TIP) return // This provider never has a navigation control.
         if (kind == WidgetKind.TIMELINE) {
             if (fields[1] != "timeline" || fields.size != 3) return
             WidgetPositions.navigate(context, id, uri)
@@ -129,7 +131,8 @@ internal object WorkspaceWidgets {
             val days = manager.getAppWidgetIds(ComponentName(app, TodayWidgetProvider::class.java))
             val weeks = manager.getAppWidgetIds(ComponentName(app, WeekWidgetProvider::class.java))
             val timelines = manager.getAppWidgetIds(ComponentName(app, TimelineWidgetProvider::class.java))
-            val all = days + weeks + timelines
+            val tips = manager.getAppWidgetIds(ComponentName(app, TipWidgetProvider::class.java))
+            val all = days + weeks + timelines + tips
             if (all.isEmpty()) {
                 boundary(app, null)
                 return@launch
@@ -145,12 +148,14 @@ internal object WorkspaceWidgets {
                         val planner = (app as StackLifeApplication).planner
                         val day = if (days.isNotEmpty()) planner.widgetDay(now, zone) else null
                         val terms = if (weeks.isNotEmpty()) planner.observe(PlannerQuery.Terms).first() as Terms else null
+                        val tip = if (tips.isNotEmpty()) planner.widgetTip(now, zone) else null
                         val weekSnapshots = mutableMapOf<LocalDate?, WidgetSnapshot>()
                         for (id in all) {
                             ensureActive()
                             val options = manager.getAppWidgetOptions(id)
                             val snapshot = when (id) {
                                 in days -> requireNotNull(day)
+                                in tips -> requireNotNull(tip)
                                 in weeks -> {
                                     val picked = options.getLong(PICKED_WEEK, FOLLOW).takeUnless { it == FOLLOW }?.let(LocalDate::ofEpochDay)
                                     weekSnapshots.getOrPut(picked) { planner.widgetWeek(requireNotNull(terms), picked, now, zone) }
@@ -164,7 +169,7 @@ internal object WorkspaceWidgets {
                                 manager.updateAppWidget(id, views)
                                 val position = snapshot.timeline?.position
                                 if (position != null) WidgetPositions.put(context, id, position)
-                                else WidgetPositions.setDate(context, id, snapshot.date.toEpochDay(),
+                                else if (snapshot.tip == null) WidgetPositions.setDate(context, id, snapshot.date.toEpochDay(),
                                     now.atZone(snapshot.zone).toLocalDate().plusDays(1).atStartOfDay(snapshot.zone).toInstant().toEpochMilli())
                                 expiry = minOf(expiry, snapshot.nextRefresh)
                             }

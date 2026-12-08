@@ -1,0 +1,22 @@
+<resources>
+    <string name="widget_tip">Schedule tip</string>
+    <string name="widget_tip_description">See what is happening now or next, with its time and place.</string>
+    <string name="widget_tip_morning">Good morning</string>
+    <string name="widget_tip_noon">Hello at midday</string>
+    <string name="widget_tip_afternoon">Good afternoon</string>
+    <string name="widget_tip_evening">Good evening</string>
+    <string name="widget_tip_night">Late night</string>
+    <string name="widget_tip_now">Happening now</string>
+    <string name="widget_tip_soon">Starting soon</string>
+    <string name="widget_tip_near">Coming up</string>
+    <string name="widget_tip_next">Up next</string>
+    <string name="widget_tip_compact_now">Now</string>
+    <string name="widget_tip_compact_soon">Soon</string>
+    <string name="widget_tip_compact_near">Later</string>
+    <string name="widget_tip_compact_next">Next</string>
+    <string name="widget_tip_updated">As of %1$s</string>
+    <string name="widget_tip_until">In about %1$d min</string>
+    <string name="widget_tip_left">About %1$d min left</string>
+    <string name="widget_tip_overlap">Overlapping events</string>
+    <string name="widget_tip_empty">No upcoming events</string>
+</resources>

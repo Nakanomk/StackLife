@@ -35,7 +35,7 @@ internal data class WidgetWeek(val monday: LocalDate, val number: Int?, val hasT
     val previous: LocalDate?, val next: LocalDate?)
 
 internal data class WidgetSnapshot(val date: LocalDate, val zone: ZoneId, val events: List<WidgetEvent>,
-    val nextRefresh: Long, val week: WidgetWeek? = null, val timeline: TimelinePage? = null)
+    val nextRefresh: Long, val week: WidgetWeek? = null, val timeline: TimelinePage? = null, val tip: WidgetTip? = null)
 
 private fun LocalDate.midnightAfter(zone: ZoneId) = plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
 

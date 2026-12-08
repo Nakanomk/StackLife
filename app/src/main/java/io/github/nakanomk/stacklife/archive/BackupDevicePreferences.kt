@@ -59,13 +59,13 @@ internal object DevicePreferenceGate {
 @Serializable internal data class WidgetTemplate(val kind: WidgetKind, val monday: Long?, val pageDate: Long?, val pageStart: Int?) {
     init {
         if (monday != null) require(kind == WidgetKind.WEEK && LocalDate.ofEpochDay(monday).dayOfWeek == DayOfWeek.MONDAY)
-        require(kind != WidgetKind.TIMELINE || monday == null && pageDate == null)
+        require(kind == WidgetKind.TODAY || kind == WidgetKind.WEEK || monday == null && pageDate == null)
         if (pageDate != null) LocalDate.ofEpochDay(pageDate)
         require((pageDate == null) == (pageStart == null) && (pageStart == null || pageStart >= 0))
     }
     fun options() = Bundle().apply {
         if (kind == WidgetKind.WEEK) putLong(PICKED_WEEK, monday ?: FOLLOW)
-        putInt(PAGE_START, pageStart ?: -1)
+        if (kind == WidgetKind.TODAY || kind == WidgetKind.WEEK) putInt(PAGE_START, pageStart ?: -1)
         if (pageDate != null) putLong(PAGE_DATE, pageDate)
     }
 }
@@ -92,7 +92,7 @@ internal object BackupWidgetTemplates {
             val claim = store(c).getString("$PREFIX$id", null)
             if (claim != null && !options.getBoolean(APPLIED)) { add(template(archiveJson.parseToJsonElement(claim))); continue }
             val monday = if (kind == WidgetKind.WEEK) options.getLong(PICKED_WEEK, FOLLOW).takeUnless { it == FOLLOW } else null
-            val page = options.getInt(PAGE_START, -1).takeIf { kind != WidgetKind.TIMELINE && it >= 0 && options.containsKey(PAGE_DATE) }
+            val page = options.getInt(PAGE_START, -1).takeIf { (kind == WidgetKind.TODAY || kind == WidgetKind.WEEK) && it >= 0 && options.containsKey(PAGE_DATE) }
             add(WidgetTemplate(kind, monday, page?.let { options.getLong(PAGE_DATE) }, page))
         }
         addAll(available(c))

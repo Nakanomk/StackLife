@@ -1,0 +1,8 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent"
+    android:layout_height="match_parent" android:orientation="vertical" android:gravity="center_vertical"
+    android:padding="12dp" android:background="@drawable/widget_surface">
+    <TextView style="@style/WidgetText" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="13sp" android:text="@string/widget_tip_morning" />
+    <TextView style="@style/WidgetText" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:textColor="@color/widget_accent" android:text="@string/widget_tip_soon" />
+    <TextView style="@style/WidgetText" android:layout_width="match_parent" android:layout_height="wrap_content" android:textStyle="bold" android:text="@string/widget_example_event" />
+    <TextView android:id="@id/widget_preview_time_1" style="@style/WidgetText" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/widget_sample_time_1" />
+</LinearLayout>

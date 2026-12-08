@@ -1,0 +1,22 @@
+<resources>
+    <string name="widget_tip">日程提示</string>
+    <string name="widget_tip_description">看看正在进行或接下来的日程，以及时间、地点。</string>
+    <string name="widget_tip_morning">早上好</string>
+    <string name="widget_tip_noon">午安</string>
+    <string name="widget_tip_afternoon">下午好</string>
+    <string name="widget_tip_evening">晚上好</string>
+    <string name="widget_tip_night">夜深了</string>
+    <string name="widget_tip_now">正在进行</string>
+    <string name="widget_tip_soon">即将开始</string>
+    <string name="widget_tip_near">稍后开始</string>
+    <string name="widget_tip_next">下一项</string>
+    <string name="widget_tip_compact_now">进行中</string>
+    <string name="widget_tip_compact_soon">即将</string>
+    <string name="widget_tip_compact_near">稍后</string>
+    <string name="widget_tip_compact_next">下项</string>
+    <string name="widget_tip_updated">更新于 %1$s</string>
+    <string name="widget_tip_until">约 %1$d 分钟后开始</string>
+    <string name="widget_tip_left">约剩 %1$d 分钟</string>
+    <string name="widget_tip_overlap">有时间重叠</string>
+    <string name="widget_tip_empty">暂无接下来的日程</string>
+</resources>

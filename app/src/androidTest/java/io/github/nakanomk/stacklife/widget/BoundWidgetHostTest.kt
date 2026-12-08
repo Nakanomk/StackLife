@@ -73,10 +73,12 @@ class BoundWidgetHostTest {
             val (secondId, secondWeek) = bind(WeekWidgetProvider::class.java)
             val (timelineId, timeline) = bind(TimelineWidgetProvider::class.java)
             val (secondTimelineId, _) = bind(TimelineWidgetProvider::class.java)
+            val (tipId, tip) = bind(TipWidgetProvider::class.java)
             eventually {
                 today.findViewById<TextView>(R.id.widget_title)?.text?.let { it.isNotEmpty() && it != "StackLife" } == true &&
                     timeline.findViewById<TextView>(R.id.widget_title)?.text?.let { it.isNotEmpty() && it != "StackLife" } == true &&
                     WidgetPositions.get(context, timelineId) != null && WidgetPositions.get(context, secondTimelineId) != null &&
+                    tip.findViewById<TextView>(R.id.widget_event_title)?.text?.isNotEmpty() == true &&
                     listOf(firstWeek, secondWeek).all { it.findViewById<View>(R.id.widget_week_bar)?.visibility == View.VISIBLE }
             }
             assertNotEquals(WidgetPositions.get(context, timelineId)!!.token, WidgetPositions.get(context, secondTimelineId)!!.token)
@@ -107,6 +109,13 @@ class BoundWidgetHostTest {
             eventually { manager.getAppWidgetOptions(todayId).getInt(PAGE_START, -1) in 1 until rows.size }
             assertEquals(date.toEpochDay(), manager.getAppWidgetOptions(todayId).getLong(PAGE_DATE))
             assertEquals(-1, manager.getAppWidgetOptions(secondTodayId).getInt(PAGE_START, -1))
+            // Even a valid date and an old list control cannot give a tip a page option.
+            WidgetPositions.setDate(context, tipId, date.toEpochDay(), now.plusSeconds(60).toEpochMilli())
+            val control = android.content.Intent(context, WidgetRefreshReceiver::class.java).setAction(CONTROL)
+                .setData(android.net.Uri.parse("stacklife-widget://control/$tipId/page/1/${date.toEpochDay()}"))
+            inst.runOnMainSync { WidgetRefreshReceiver().onReceive(context, control) }
+            assertFalse(manager.getAppWidgetOptions(tipId).containsKey(PAGE_START))
+
 
             // A smaller host must advance past the last DISPLAYED row, not the last row fetched
             // for the largest host size. The next Binder update comes from the real provider.
@@ -128,6 +137,26 @@ class BoundWidgetHostTest {
             assertEquals(other.token, WidgetPositions.get(context, secondTimelineId)?.token)
             inst.runOnMainSync { assertTrue(timeline.findViewById<View>(R.id.widget_current).performClick()) }
             eventually { WidgetPositions.get(context, timelineId)?.let { it.boundary == null && it.token != pos.token } == true }
+            if (InstrumentationRegistry.getArguments().getString("captureWorkflow") == "yes") {
+                val item = rows.first().let { it.copy(title = context.getString(R.string.widget_tip), end = it.target.startMillis + 1_200_000) }
+                manager.updateAppWidget(tipId, widgetViews(context, tipId, manager.getAppWidgetOptions(tipId),
+                    WidgetSnapshot(date, zone, listOf(item), item.target.startMillis, tip = WidgetTip(R.string.widget_tip_morning, TipState.SOON, false, null)), now.toEpochMilli()))
+                eventually { tip.findViewById<TextView>(R.id.widget_event_title)?.text == item.title }
+                androidx.test.core.app.ActivityScenario.launch(androidx.activity.ComponentActivity::class.java).use { scenario ->
+                    scenario.onActivity { activity ->
+                        val density = activity.resources.displayMetrics.density
+                        activity.setContentView(android.widget.FrameLayout(activity).apply {
+                            addView(tip, android.widget.FrameLayout.LayoutParams((260 * density).toInt(), (210 * density).toInt(), android.view.Gravity.CENTER))
+                        })
+                    }
+                    eventually { tip.isShown && tip.width > 0 && tip.height > 0 }
+                    inst.uiAutomation.waitForIdle(450, 4_000)
+                    val image = requireNotNull(inst.uiAutomation.takeScreenshot())
+                    try { java.io.File(context.cacheDir, "workflow-host-tip.png").outputStream().use {
+                        check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                    } } finally { image.recycle() }
+                }
+            }
         } finally {
             host.stopListening()
             host.deleteHost()

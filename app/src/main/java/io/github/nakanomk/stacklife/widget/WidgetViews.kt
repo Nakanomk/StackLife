@@ -155,11 +155,18 @@ internal fun widgetViews(context: Context, id: Int, options: Bundle, snapshot: W
     val week = snapshot.week != null
     val bands by lazy(LazyThreadSafetyMode.NONE) { weeklyBands(snapshot.events) }
     fun fit(size: WidgetSize): WidgetFit {
+        if (snapshot.tip != null) return WidgetFit(false, when {
+            size.width < 132 * scale -> 1
+            size.height >= 158 * scale -> 3
+            size.height >= 116 * scale -> 2
+            else -> 1
+        })
         val grid = week && snapshot.events.isNotEmpty() && size.grid(scale)
         val count = if (grid) bands.size else snapshot.events.size
         return WidgetFit(grid, minOf(size.capacity(scale, week, grid), count.coerceAtLeast(1)))
     }
-    fun render(fit: WidgetFit) = renderSize(context, id, options, snapshot, now, fit, if (fit.grid) bands else emptyList())
+    fun render(fit: WidgetFit) = if (snapshot.tip != null) renderTip(context, id, snapshot, now, fit.capacity)
+        else renderSize(context, id, options, snapshot, now, fit, if (fit.grid) bands else emptyList())
     if (Build.VERSION.SDK_INT >= 31) {
         @Suppress("DEPRECATION")
         val sizes = options.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
