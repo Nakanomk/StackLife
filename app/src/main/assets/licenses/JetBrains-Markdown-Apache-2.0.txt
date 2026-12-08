@@ -1,5 +1,5 @@
-JetBrains Markdown 0.7.9 (org.jetbrains:markdown-jvm)
-https://repo.maven.apache.org/maven2/org/jetbrains/markdown-jvm/0.7.9/
+JetBrains Markdown 0.7.17 (org.jetbrains:markdown-jvm)
+https://repo.maven.apache.org/maven2/org/jetbrains/markdown-jvm/0.7.17/
 Unmodified parser. StackLife reads AST code-content and EOL ranges for lossless code copy, following commonMain/org/intellij/markdown/html/GeneratingProviders.kt (CodeFenceGeneratingProvider) without HTML generation.
 
 Apache License

@@ -16,10 +16,10 @@ serialization-json = "1.11.0"
 okhttp = "5.5.1"
 junit = "4.13.2"
 miuix = "0.9.5-beta02"
-materialkolor = "6.0.0"
+materialkolor = "6.1.0"
 benchmark = "1.5.0"
 uiautomator = "2.4.1"
-markdown = "0.45.0"
+markdown = "0.46.0"
 recur = "0.17.1"
 
 [plugins]

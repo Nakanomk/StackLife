@@ -1,4 +1,4 @@
-MaterialKolor 6.0.0, https://github.com/jordond/MaterialKolor/tree/83864a90eeb6f16f63295bceda40a4e795baa860
+MaterialKolor 6.1.0, https://github.com/jordond/MaterialKolor/tree/48c8455f80bdc9516bbe7796a774d5feda818ba5
 material-kolor-core/src/commonMain/kotlin/com/materialkolor/ktx/{ImageSampling,ImageBitmap}.kt:
 BackgroundStore.wallpaperSeed uses samplePixels, Celebi (up to 128 colors) and Score, from
 the existing dependency. StackLife samples a bounded private thumbnail or the actual bundled

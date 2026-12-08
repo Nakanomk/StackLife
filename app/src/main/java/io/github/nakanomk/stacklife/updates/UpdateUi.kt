@@ -29,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.nakanomk.stacklife.R
 import java.time.Instant
 import io.github.nakanomk.stacklife.appearance.SwitchRow
+import io.github.nakanomk.stacklife.markdown.PlannerMarkdown
 import io.github.nakanomk.stacklife.workspace.*
 
 /** BiliPai c7f835b34d8323358be57be298f86f29fecb53c8 (GPL-3.0),
@@ -87,7 +88,7 @@ internal fun UpdateScreen(updates: AppUpdates, onBack: () -> Unit) {
                             val time = offer.publishedAt?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
                             Hint(stringResource(R.string.update_published, if (time == null) "—" else localTime(time)))
                             Hint(stringResource(R.string.update_size, Formatter.formatShortFileSize(context, offer.size)))
-                            if (offer.notes.isNotBlank()) Text(offer.notes, style = MaterialTheme.typography.bodyMedium)
+                            if (offer.notes.isNotBlank()) PlannerMarkdown(offer.notes, Modifier.fillMaxWidth())
                         }
                     }
                     when (status.preparation) {

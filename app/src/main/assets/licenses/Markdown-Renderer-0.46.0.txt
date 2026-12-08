@@ -1,5 +1,5 @@
-Multiplatform Markdown Renderer (M3) 0.45.0
-https://github.com/mikepenz/multiplatform-markdown-renderer/tree/v0.45.0
+Multiplatform Markdown Renderer (M3) 0.46.0
+https://github.com/mikepenz/multiplatform-markdown-renderer/tree/f3437710ca1d9f1ca73b5b71072aebe6c53a5887
 Unmodified Android artifacts; local typography, safe link handling, scrollable code and clipboard actions in markdown/PlannerMarkdown.kt.
 
                                  Apache License
