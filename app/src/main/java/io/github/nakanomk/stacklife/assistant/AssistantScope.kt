@@ -7,7 +7,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 internal enum class ReadArea(private val en: String, private val zh: String) {
-    DAY("Schedules on other dates", "其他日期的日程"), WORKSPACE("Queue and other frames", "队列与其他栈帧"), GRAPHS("Other graphs", "其他流程图"), COURSES("Other terms and weekly timetables", "其他学期与周课表"), COUNTDOWNS("Other countdowns", "其他倒数日"), SETTINGS("Appearance and restore settings", "外观与恢复设置");
+    DAY("Day schedules", "各日期的日程"), WORKSPACE("Queue and frames", "队列与栈帧"), GRAPHS("Graphs", "流程图"), COURSES("Terms and weekly timetables", "学期与周课表"), COUNTDOWNS("Countdowns", "倒数日"), SETTINGS("Appearance and restore settings", "外观与恢复设置");
 
     val label: String get() = uiText(en, zh)
 }
@@ -29,6 +29,15 @@ internal sealed class AssistantPage(private val en: String, private val zh: Stri
     data class Week(val termId: String, val week: Int) : AssistantPage("Weekly timetable", "本周课表")
     data class CourseDraft(val draftId: String, val termId: String) : AssistantPage("Timetable import", "课表导入")
     data object Settings : AssistantPage("Settings", "设置")
+}
+
+internal val AssistantPage.area: ReadArea get() = when (this) {
+    is AssistantPage.Day -> ReadArea.DAY
+    AssistantPage.Queue, AssistantPage.Frames, is AssistantPage.Task, is AssistantPage.Frame -> ReadArea.WORKSPACE
+    AssistantPage.Graphs, is AssistantPage.Graph -> ReadArea.GRAPHS
+    AssistantPage.Terms, is AssistantPage.Week, is AssistantPage.CourseDraft -> ReadArea.COURSES
+    AssistantPage.Countdowns, is AssistantPage.Countdown -> ReadArea.COUNTDOWNS
+    AssistantPage.Settings -> ReadArea.SETTINGS
 }
 
 internal fun AssistantPage.scopeName() = when (this) {
@@ -120,10 +129,36 @@ private fun legacyPage(scope: String): AssistantPage? {
         catch (_: java.time.DateTimeException) { null }
 }
 
+internal sealed interface EnergyDisclosure {
+    data object AnyDates : EnergyDisclosure
+}
+
+/** Even unrestricted summary access has the same per-query date and zone limits. */
+internal data class EnergyDisclosureRange(val fromEpochDay: Long, val throughEpochDay: Long, val zoneId: String) : EnergyDisclosure {
+    val from: LocalDate = LocalDate.ofEpochDay(fromEpochDay)
+    val through: LocalDate = LocalDate.ofEpochDay(throughEpochDay)
+    init {
+        require(from.year in 1..9999 && through.year in 1..9999 && throughEpochDay - fromEpochDay in 0..27) {
+            uiText("Choose 1–28 days for each energy summary.", "每次精力摘要查询请选择 1–28 天。")
+        }
+        require(zoneId in ZoneId.getAvailableZoneIds()) { uiText("Choose an IANA time zone.", "请选择 IANA 时区。") }
+    }
+}
+
 internal data class Disclosure(val extra: Set<ReadArea> = emptySet(), val notes: Boolean = false,
-    val reasons: Boolean = false, val courseDetails: Boolean = false) {
+    val reasons: Boolean = false, val courseDetails: Boolean = false, val steps: Boolean = false,
+    val energy: EnergyDisclosure? = null, val currentPage: Boolean = true) {
+    fun includesCurrent(page: AssistantPage) = currentPage || page.area in extra
+    fun authorize(range: EnergyDisclosureRange) {
+        require(energy != null) { uiText("Energy summaries are off for this conversation.", "此对话未授权精力摘要。") }
+        require(energy == EnergyDisclosure.AnyDates || energy == range) {
+            uiText("Use the selected dates and time zone for the energy summary.", "精力摘要须使用所选日期范围和时区。")
+        }
+    }
     companion object {
-        val All = Disclosure(ReadArea.entries.toSet(), notes = true, reasons = true, courseDetails = true)
+        val All = Disclosure(ReadArea.entries.toSet(), notes = true, reasons = true, courseDetails = true,
+            steps = true, energy = EnergyDisclosure.AnyDates, currentPage = false)
+        val None = Disclosure(currentPage = false)
     }
 }
 

@@ -31,6 +31,7 @@ class AssistantPlanTest {
         var tasks = listOf(QueueTask("A","Alpha","private note",60),QueueTask("B","Bravo","",45),QueueTask("C","Charlie","",20))
         var queue = tasks.map { it.id }.toSet()
         var tray = tasks
+        var pending: List<PendingOccurrence> = emptyList()
         var events = listOf(event("first",9,15,45),event("second",11,0,15),event("point",10,30,0))
         var dayReads = 0
         var afterTask: (() -> Unit)? = null
@@ -42,8 +43,8 @@ class AssistantPlanTest {
             PlannerQuery.Queue -> QueueView(tasks.filter { it.id in queue })
             PlannerQuery.Settings -> PolicyView(policy)
             is PlannerQuery.Day -> { dayReads++; DayPlan(query,revision,tray,events.filter {
-                ExactInterval(it.startMillis,it.endMillis).intersects(query.startMillis,query.endMillis) }) }
-            is PlannerQuery.Occurrence -> OccurrenceView(revision,events.firstOrNull { it.key == query.key })
+                ExactInterval(it.startMillis,it.endMillis).intersects(query.startMillis,query.endMillis) }, pending) }
+            is PlannerQuery.Occurrence -> OccurrenceView(revision,events.firstOrNull { it.key == query.key }, pending.find { it.key == query.key })
             else -> error("Unexpected read $query")
         })
         override suspend fun preview(commands: List<PlannerCommand>): PreviewResult = error("unexpected preview")
@@ -92,6 +93,63 @@ class AssistantPlanTest {
         val different = query.toMutableMap().also { it["fromDate"]=JsonPrimitive("2026-12-02") }
         t.query(JsonObject(different)); different["fromDate"]=JsonPrimitive("2026-12-01")
         rejected { t.query(JsonObject(different)) }
+    }
+
+    @Test fun recheckingAFullStepReplacementCannotEraseProgressChangedInTheMeantime() = runBlocking {
+        val f = Facts()
+        val old = TaskStep("keep", "First")
+        f.tasks = listOf(f.tasks.first().copy(steps = listOf(old)))
+        val tools = PlannerTools(f, AssistantPage.Queue, Disclosure(steps = true))
+        tools.query(obj("""{"kind":"current"}"""))
+        val p = plan(tools.proposal(batch("""{"kind":"task_edit","taskId":"A","steps":[{"id":"keep","title":"First revised","checked":false}]}""")))
+        f.tasks = listOf(f.tasks.single().copy(steps = listOf(old.copy(checked = true))))
+        f.revision++
+        rejected { tools.recheck(p) }
+        assertEquals(listOf(old.copy(checked = true)), f.tasks.single().steps)
+    }
+
+    @Test fun pendingAndParentTasksAllocateInOneCalendarWithExactDurationsAndStableLockedSlots() = runBlocking {
+        val f = Facts()
+        f.events = emptyList()
+        val date = day.date.toEpochDay()
+        fun pending(d: Long) = PendingOccurrence(OccurrenceKey.Schedule("series", d), "This instance", "private pending note",
+            Owner.FRAME, TaskIcon.TASK, ExactInterval(at(7), at(7, 10) + 123L), false, 4)
+        f.pending = listOf(pending(date - 1), pending(date))
+        val tools = f.turn()
+        val first = tools.query(JsonObject(query + ("limit" to JsonPrimitive(3)))).jsonObject
+        val ctx = first.getValue("contextId").jsonPrimitive.content
+        assertEquals(5, first.getValue("total").jsonPrimitive.int)
+        val rows = tools.query(JsonObject(query + ("offset" to JsonPrimitive(3)))).jsonObject.getValue("pendingOccurrences").jsonArray
+        assertFalse("private pending note" in rows.toString())
+        val tokens = rows.map { it.jsonObject.getValue("occurrenceId").jsonPrimitive.content }
+        fun occurrence(token: String, context: String = ctx) =
+            """{"kind":"auto_schedule_occurrence","contextId":"$context","occurrenceId":"$token","windows":$hours}"""
+        val other = tools.query(JsonObject(query + mapOf("fromDate" to JsonPrimitive(day.date.minusDays(1).toString()), "limit" to JsonPrimitive(1)))).jsonObject
+        rejected { tools.proposal(batch(occurrence(tokens[0], other.getValue("contextId").jsonPrimitive.content))) }
+        fun explicit(scope: String) = """{"kind":"set_occurrence_override","occurrenceId":"${tokens[0]}","scope":"$scope","pattern":{"kind":"clear"}}"""
+        rejected { tools.proposal(batch(explicit("FOLLOWING"))) }
+        assertEquals(PlannerCommand.SetOccurrenceOverride(f.pending[0].key, EditScope.THIS), plan(tools.proposal(batch(explicit("THIS")))).commands.single())
+        val finish = """{"kind":"set_occurrence_completion","occurrenceId":"${tokens[0]}","completed":true}"""
+        assertEquals(PlannerCommand.SetOccurrenceCompletion(f.pending[0].key, true), plan(tools.proposal(batch(finish))).commands.single())
+        rejected { tools.proposal(batch(occurrence(tokens[0]), finish)) }
+        rejected { tools.proposal(batch(occurrence(tokens[0]), occurrence(tokens[0]))) }
+        rejected { tools.proposal(batch(occurrence(tokens[0]), explicit("THIS"))) }
+        val v = plan(tools.proposal(batch(occurrence(tokens[0]), auto(ctx, "B"), occurrence(tokens[1]))))
+        val firstSlot = ExactInterval(at(9), at(9, 10) + 123L)
+        val taskSlot = ExactInterval(firstSlot.endMillis, at(9, 55) + 123L)
+        val lastSlot = ExactInterval(taskSlot.endMillis, at(10, 5) + 246L)
+        assertEquals(listOf(firstSlot,taskSlot,lastSlot), v.steps.map { it.slot })
+        assertEquals(PlannerCommand.SetOccurrenceOverride(f.pending[0].key, EditScope.THIS, OccurrenceEdit.MoveThis(firstSlot), f.revision), v.commands.first())
+        assertEquals(PlannerCommand.SetOccurrenceOverride(f.pending[1].key, EditScope.THIS, OccurrenceEdit.MoveThis(lastSlot), f.revision), v.commands.last())
+        val revisedTurn = f.turn(); val ctx2 = revisedTurn.context()
+        val patched = plan(revisedTurn.proposal(patch(1,1,auto(ctx2,"B",",\"durationMinutes\":20")),v))
+        assertEquals(lastSlot, patched.steps.last().slot); assertEquals(at(9,30)+123L, patched.steps[1].slot!!.endMillis)
+        f.revision++; f.events = listOf(event("busy", 9, 0, 25))
+        val recheck = f.turn().recheck(v)
+        assertEquals(at(9,25), recheck.steps.first().slot!!.startMillis)
+        assertEquals(f.pending[0].key, (recheck.commands.first() as PlannerCommand.SetOccurrenceOverride).key)
+        f.pending = f.pending.drop(1)
+        rejected { f.turn().recheck(v) }
     }
 
     @Test fun staleUnversionedTaskFactsAreRejectedAndPrivateRecheckNeverExportsOccurrenceCapabilities() = runBlocking {

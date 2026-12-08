@@ -16,9 +16,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.*
 
 // This ledger belongs to one turn/consent only. Do not reuse it after the page or grant changes.
-internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage, val disclosure: Disclosure,
-    private val nowMillis: Long = System.currentTimeMillis()) {
-    private val seen = ToolIds(page, disclosure)
+internal class PlannerTools(private val api: PlannerApi, private val location: AssistantPage, val disclosure: Disclosure,
+    private val nowMillis: Long = System.currentTimeMillis(), private val includePageIds: Boolean = true) {
+    private val page = location.takeIf(disclosure::includesCurrent)
+    private val seen = ToolIds(page, disclosure, includePageIds)
     private val contexts = mutableMapOf<PlanningWindow, PlanningFacts>()
     // Only private recheck sets this, to the original plan's windows. Provenance-only pages need no retained calendar.
     private var replayWindows: Set<PlanningWindow>? = null
@@ -37,7 +38,7 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
     private suspend fun readFacts(query: PlannerQuery): QueryResult {
         val versioned = when (query) {
             is PlannerQuery.Day, is PlannerQuery.Countdown, PlannerQuery.Countdowns, is PlannerQuery.Reminders, is PlannerQuery.Occurrence,
-            is PlannerQuery.Graph, is PlannerQuery.Goal -> true
+            is PlannerQuery.Graph, is PlannerQuery.Goal, is PlannerQuery.EnergyHistory -> true
             else -> false
         }
         if (!versioned && revision == null) fence()
@@ -46,6 +47,7 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
             is DayPlan -> bind(result.revision); is CountdownView -> bind(result.revision); is CountdownsView -> bind(result.revision)
             is ReminderView -> bind(result.revision); is GraphDetail -> bind(result.revision); is GoalOrder -> bind(result.revision)
             is OccurrenceView -> bind(result.revision)
+            is EnergyHistoryView -> bind(result.revision)
             else -> unfenced = true
         }
         return result
@@ -61,14 +63,18 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
         return PlanningFacts.read(window) { readFacts(it) as DayPlan }.also { if (replay == null || window in replay) contexts[window] = it }
     }
 
-    suspend fun query(arguments: JsonObject): JsonElement = withContext(Dispatchers.Default) { queryLocal(arguments) }
+    suspend fun query(arguments: JsonObject): JsonElement = withContext(Dispatchers.Default) { prepareQuery(arguments)() }
 
-    private suspend fun queryLocal(arguments: JsonObject, trusted: Map<String, Set<String>> = emptyMap()): JsonElement {
+    fun prepareQuery(arguments: JsonObject): suspend () -> JsonElement = prepareQuery(arguments, emptyMap())
+
+    private fun prepareQuery(arguments: JsonObject, trusted: Map<String, Set<String>>): suspend () -> JsonElement {
         checkPlannerQuery(arguments)
         val kind = arguments.string("kind")
         val zone = (page as? AssistantPage.Day)?.zone ?: ZoneId.systemDefault()
-        seen.origin = arguments
-        val projection = ToolProjection(disclosure, seen, arguments.optInt("offset") ?: 0, arguments.optInt("limit") ?: TOOL_PAGE_SIZE, trusted)
+        fun projection(): ToolProjection {
+            seen.origin = arguments
+            return ToolProjection(disclosure, seen, arguments.optInt("offset") ?: 0, arguments.optInt("limit") ?: TOOL_PAGE_SIZE, trusted)
+        }
         suspend fun restoreTaskDetails(context: PlanningFacts? = null) {
             if (trusted.isEmpty()) return
             for (id in trusted["taskId"].orEmpty()) if (id !in seen.returnedTasks) {
@@ -78,20 +84,33 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
                 seen.tasks += id; seen.returnedTasks += id; seen.taskNames[id] = task.title.planLabel(); seen.granted("taskId", id)
             }
         }
+        require(kind == "energy_summary" || page != null || disclosure.extra.isNotEmpty()) {
+            uiText("Planner reads are off for this conversation.", "此对话未授权业务数据查询。")
+        }
+        if (kind == "energy_summary") {
+            val range = EnergyDisclosureRange(date(arguments.string("fromDate")).toEpochDay(),
+                date(arguments.string("throughDate")).toEpochDay(), arguments.string("zone"))
+            disclosure.authorize(range)
+            val query = PlannerQuery.EnergyHistory(range.from, range.through, ZoneId.of(range.zoneId))
+            return { projection().project(location, query, readFacts(query), false) }
+        }
         if (kind == "planning_context") {
             val z = try { ZoneId.of(arguments.string("zone")) } catch (_: java.time.DateTimeException) {
                 throw IllegalArgumentException(uiText("Choose an IANA time zone.", "请选择 IANA 时区。"))
             }
-            val facts = context(PlanningWindow(date(arguments.string("fromDate")), date(arguments.string("throughDate")), z))
-            return projection.planning(facts).also { restoreTaskDetails(facts) }
+            val window = PlanningWindow(date(arguments.string("fromDate")), date(arguments.string("throughDate")), z)
+            return {
+                val facts = context(window)
+                projection().planning(facts).also { restoreTaskDetails(facts) }
+            }
         }
         if (kind == "reminders") {
             val subject = subject(arguments.getValue("subject").jsonObject)
             val read = PlannerQuery.Reminders(subject)
-            return projection.project(page, read, readFacts(read), false)
+            return { projection().project(location, read, readFacts(read), false) }
         }
         val target = when (kind) {
-            "current" -> page
+            "current" -> location
             "queue" -> AssistantPage.Queue
             "task" -> AssistantPage.Task(arguments.string("taskId"))
             "frames" -> AssistantPage.Frames
@@ -107,18 +126,11 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
             "settings" -> AssistantPage.Settings
             else -> throw IllegalArgumentException(uiText("Unsupported query.", "不支持的查询。"))
         }
-        val area = when (target) {
-            is AssistantPage.Day -> ReadArea.DAY
-            AssistantPage.Queue, AssistantPage.Frames, is AssistantPage.Task, is AssistantPage.Frame -> ReadArea.WORKSPACE
-            AssistantPage.Graphs, is AssistantPage.Graph -> ReadArea.GRAPHS
-            AssistantPage.Terms, is AssistantPage.Week, is AssistantPage.CourseDraft -> ReadArea.COURSES
-            AssistantPage.Countdowns, is AssistantPage.Countdown -> ReadArea.COUNTDOWNS
-            AssistantPage.Settings -> ReadArea.SETTINGS
-        }
+        val area = target.area
         val withinGraph = target is AssistantPage.Graph && page is AssistantPage.Graph && page.id == target.id
         require(target == page || withinGraph || (page == AssistantPage.Countdowns && target is AssistantPage.Countdown && target.id in seen.countdowns) || area in disclosure.extra) { uiText("This query is outside the current page. The user must authorize that scope first.", "此查询超出当前页面；请由用户先授权相应范围。") }
-        if (target is AssistantPage.CourseDraft) return buildJsonObject {
-            put("draftId", target.draftId); put("termId", target.termId)
+        if (target is AssistantPage.CourseDraft) return {
+            buildJsonObject { put("draftId", target.draftId); put("termId", target.termId) }
         }
         val read = when (target) {
             is AssistantPage.Day -> PlannerQuery.Day(target.date, target.zone)
@@ -135,7 +147,7 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
             AssistantPage.Settings -> PlannerQuery.Settings
             is AssistantPage.CourseDraft -> error(uiText("Drafts provide only a local ID.", "草稿只提供本地 ID。"))
         }
-        return projection.project(target, read, readFacts(read), nodeOnly = kind == "node").also { restoreTaskDetails() }
+        return { projection().project(target, read, readFacts(read), nodeOnly = kind == "node").also { restoreTaskDetails() } }
     }
 
     suspend fun proposal(arguments: JsonObject, previous: AssistantPlan? = null): ToolPlan = withContext(Dispatchers.Default) {
@@ -154,7 +166,7 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
 
     suspend fun recheck(previous: AssistantPlan): AssistantPlan = withContext(Dispatchers.Default) {
         // Local-only replay, including a fresh ledger. Never grant replayed IDs to a subsequent provider call.
-        val fresh = PlannerTools(api, page, disclosure, nowMillis)
+        val fresh = PlannerTools(api, location, disclosure, nowMillis, includePageIds)
         fresh.replayWindows = previous.steps.mapNotNullTo(HashSet()) { it.window }
         fresh.fence()
         val required = linkedMapOf<JsonObject, MutableMap<String, MutableSet<String>>>()
@@ -162,11 +174,24 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
             val ids = required.getOrPut(q) { mutableMapOf() }
             for ((kind, values) in kinds) ids.getOrPut(kind) { mutableSetOf() }.addAll(values)
         }
-        for ((q, ids) in required) fresh.queryLocal(q, ids)
+        for ((q, ids) in required) fresh.prepareQuery(q, ids)()
+        for (step in previous.steps) for ((owner, baseline) in step.reads.stepBaselines) require(fresh.seen.stepLists[owner] == baseline) {
+            uiText("These steps changed. Read them again before proposing a replacement.", "步骤已变更，请重新读取后再提议替换。")
+        }
         val refreshedWindows = mutableMapOf<PlanningWindow, String>()
         val refreshedTokens = mutableMapOf<String, String>()
         val inputs = previous.steps.map { step ->
             val contextId = step.window?.let { refreshedWindows.getOrPut(it) { fresh.context(it).id } }
+            if (step.input.string("kind") == "auto_schedule_occurrence") {
+                val token = step.input.string("occurrenceId")
+                val facts = fresh.context(requireNotNull(step.window))
+                val key = step.reads.occurrences.getValue(token).first
+                val row = requireNotNull(facts.pending.find { it.key == key && !it.completed }) { changedFacts() }
+                facts.disclosedPending[key] = row
+                fresh.seen.origin = step.reads.occurrences.getValue(token).second
+                fresh.seen.pendingKeys += row.key
+                refreshedTokens[token] = fresh.seen.disclose(key)
+            }
             for ((old, proof) in step.reads.occurrences) refreshedTokens.getOrPut(old) {
                 fresh.refreshOccurrence(proof.first, proof.second)
             }
@@ -187,10 +212,10 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
                 }
                 "prefs_set", "prefs_reset" -> if (page == AssistantPage.Settings || ReadArea.SETTINGS in disclosure.extra)
                     fresh.readFacts(PlannerQuery.Settings)
-                "manual_course_add" -> if ("newTerm" in input) fresh.queryLocal(buildJsonObject { put("kind", "terms") })
+                "manual_course_add" -> if ("newTerm" in input) fresh.query(buildJsonObject { put("kind", "terms") })
                 "course_import" -> require(page is AssistantPage.CourseDraft && page.draftId == input.string("draftId"))
             }
-            PlanInput(input)
+            PlanInput(input, createdSteps = step.reads.createdSteps)
         }
         fresh.compile(inputs, Math.incrementExact(previous.version))
     }
@@ -200,20 +225,25 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
         // A move or a newly inserted row can put the original occurrence off its former page.
         // Resolve the *trusted original key* locally; a model never gets this lookup operation.
         val zone = (page as? AssistantPage.Day)?.zone ?: ZoneId.systemDefault()
-        val row = requireNotNull((readFacts(PlannerQuery.Occurrence(key, zone)) as OccurrenceView).occurrence) {
-            uiText("The original occurrence no longer exists.", "原发生项已不存在。")
-        }
+        val resolved = readFacts(PlannerQuery.Occurrence(key, zone)) as OccurrenceView
+        val row = resolved.occurrence
+        require(row != null || resolved.pending != null) { uiText("The original occurrence no longer exists.", "原发生项已不存在。") }
         val kind = source.string("kind")
         val allowed = when {
+            kind == "planning_context" -> {
+                val facts = context(PlanningWindow(date(source.string("fromDate")), date(source.string("throughDate")), ZoneId.of(source.string("zone"))))
+                facts.pending.any { it.key == key && !it.completed }
+            }
             kind == "day" || kind == "current" && page is AssistantPage.Day -> ReadArea.DAY in disclosure.extra ||
-                page is AssistantPage.Day && PlannerQuery.Day(page.date, page.zone).let {
-                    ExactInterval(row.startMillis, row.endMillis).intersects(it.startMillis, it.endMillis) }
+                page is AssistantPage.Day && (resolved.pending?.completed == false || row != null && PlannerQuery.Day(page.date, page.zone).let {
+                    ExactInterval(row.startMillis, row.endMillis).intersects(it.startMillis, it.endMillis) })
             (kind == "week" || kind == "current" && page is AssistantPage.Week) && key is OccurrenceKey.Course ->
                 ReadArea.COURSES in disclosure.extra || page is AssistantPage.Week && key.occurrence.termId == page.termId && key.occurrence.week == page.week
             else -> false
         }
         require(allowed) { uiText("The occurrence moved outside the authorized window.", "发生项已移出授权窗口。") }
         seen.origin = source
+        resolved.pending?.let { seen.pendingKeys += it.key }
         return seen.disclose(key)
     }
 
@@ -221,10 +251,11 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
         validateReferences(inputs)
         val order = allocationOrder(inputs)
         val result = arrayOfNulls<PlanStep>(inputs.size)
+        seen.beginStepAliases(inputs)
         for ((i, item) in inputs.withIndex()) {
             if (item.locked != null) result[i] = item.locked
-            else if (item.input.string("kind") != "auto_schedule") {
-                val reads = StepReads()
+            else if (item.input.string("kind") != "auto_schedule" && item.input.string("kind") != "auto_schedule_occurrence") {
+                val reads = StepReads().apply { createdSteps.putAll(item.createdSteps) }
                 val cmd = seen.record(reads) { command(item.input) }
                 result[i] = PlanStep(item.input, cmd, actionLabel(item.input, item.input.optString("taskId")?.let(seen.taskNames::get)), reads)
             }
@@ -245,6 +276,10 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
         val taskChanges = HashMap<String, TaskChanges>()
         val atStep = arrayOfNulls<TaskChanges>(inputs.size)
         val directRoots = mutableMapOf<String, SchedulePattern?>()
+        val directOccurrences = mutableMapOf<OccurrenceKey.Schedule, ExactInterval?>()
+        val explicitKeys = mutableSetOf<OccurrenceKey.Schedule>()
+        val completionEdits = mutableSetOf<OccurrenceKey>()
+        val autoKeys = mutableSetOf<OccurrenceKey>()
         var unknownBusy = false
         val frames = HashMap<String, Set<String>>()
         var restorePolicy: RestorePolicy? = null
@@ -262,6 +297,7 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
         }
         for ((i, item) in inputs.withIndex()) {
             val step = result[i]
+            if (item.input.string("kind") == "auto_schedule_occurrence") continue
             if (item.input.string("kind") == "auto_schedule") {
                 val current = taskChanges[item.input.string("taskId")]
                 atStep[i] = if (swapped && current?.owner == null) (current ?: TaskChanges()).copy(owner = Owner.FRAME) else current
@@ -338,7 +374,12 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
                     selected.forEach { owner(it, Owner.QUEUE) }
                 }
                 is PlannerCommand.SetSchedule -> directRoots[cmd.id] = cmd.pattern.takeIf { cmd.enabled }
-                is PlannerCommand.CourseImport, is PlannerCommand.ManualCourse, is PlannerCommand.SetOccurrenceOverride -> unknownBusy = true
+                is PlannerCommand.SetOccurrenceOverride -> {
+                    explicitKeys += cmd.key
+                    if (cmd.scope != EditScope.THIS) unknownBusy = true else directOccurrences[cmd.key] = (cmd.edit as? OccurrenceEdit.MoveThis)?.interval
+                }
+                is PlannerCommand.SetOccurrenceCompletion -> completionEdits += cmd.key
+                is PlannerCommand.CourseImport, is PlannerCommand.ManualCourse -> unknownBusy = true
                 else -> Unit
             }
         }
@@ -351,13 +392,55 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
                 null -> Unit
             }
         }
-        for (step in result) if (step?.slot != null && step.input.string("taskId") !in directRoots) {
+        for ((key, slot) in directOccurrences) {
+            if (key.scheduleId in directRoots) { unknownBusy = true; continue }
+            for ((facts, calendar) in calendars) facts.releaseOccurrence(key, calendar)
+            change(slot, 1)
+        }
+        for (step in result) if (step?.slot != null && (step.input.optString("taskId")?.let(directRoots::containsKey) != true)) {
             change(step.oldSlot, -1); change(step.slot, 1)
         }
         val byTask = HashMap<String, PlanStep>()
         var queueIds: Set<String>? = null
         for (i in order) {
-            val o = inputs[i].input; val id = o.string("taskId")
+            val o = inputs[i].input
+            if (o.string("kind") == "auto_schedule_occurrence") {
+                val locked = inputs[i].locked
+                val token = o.string("occurrenceId")
+                val reads = locked?.reads ?: StepReads()
+                val key = (if (locked != null) reads.occurrences.getValue(token).first else seen.record(reads) { seen.occurrence(token) }) as? OccurrenceKey.Schedule
+                require(key != null && autoKeys.add(key) && key !in explicitKeys && key !in completionEdits) {
+                    uiText("Schedule each pending occurrence only once; do not also edit its occurrence.", "每个待排原发生项只能分配一次，不能同时显式修改该次。")
+                }
+                val owner = taskChanges[key.scheduleId]?.owner
+                val changed = unknownBusy || key.scheduleId in directRoots || owner == Owner.DONE || owner == Owner.REMOVED
+                if (locked != null) {
+                    if (locked.slot != null) require(!changed && locked.slot.startMillis >= nowMillis &&
+                        directOccurrences.values.none { it != null && !it.point && !locked.slot.point && it.intersects(locked.slot.startMillis, locked.slot.endMillis) } &&
+                        directRoots.values.none { it is SchedulePattern.Once && !it.interval.point && !locked.slot.point &&
+                            it.interval.intersects(locked.slot.startMillis, locked.slot.endMillis) }) {
+                        uiText("Review the locked occurrence whose slot no longer fits.", "请重新核对时段不再可用的锁定发生项。")
+                    }
+                    continue
+                }
+                val facts = requireNotNull(contexts.values.find { it.id == o.string("contextId") }) { changedFacts() }
+                val p = requireNotNull(facts.disclosedPending[key]?.takeUnless { it.completed }) {
+                    uiText("Read this pending occurrence from this planning context first.", "请先在这个排程上下文中读取本次待排发生项。")
+                }
+                val windows = o.objects("windows").map { facts.window.interval(it.string("start"), it.string("end")) }
+                val duration = o.optInt("durationMinutes")?.times(60_000L) ?: (p.previous.endMillis - p.previous.startMillis)
+                val slot = if (changed) null else calendars.getValue(facts).earliest(windows, duration, nowMillis)
+                val reason = when {
+                    changed -> uiText("Review explicit changes to the series or timetable first.", "请先核对系列或日程的显式更改。")
+                    slot == null -> uiText("No continuous free interval in the requested windows.", "所选窗口内没有连续空档。")
+                    else -> null
+                }
+                change(slot, 1)
+                result[i] = PlanStep(o, slot?.let { PlannerCommand.SetOccurrenceOverride(key, EditScope.THIS, OccurrenceEdit.MoveThis(it), facts.revision) },
+                    p.title.planLabel(), reads, facts.window, slot, reason = reason)
+                continue
+            }
+            val id = o.string("taskId")
             val local = atStep[i]
             val predecessors = o.afterTasks().map(byTask::getValue)
             val after = maxOf(nowMillis, predecessors.maxOfOrNull { it.slot?.endMillis ?: Long.MIN_VALUE } ?: Long.MIN_VALUE)
@@ -367,6 +450,7 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
                     locked.slot.startMillis >= nowMillis && !unknownBusy && id !in directRoots &&
                     (local?.owner == null || local.owner == Owner.QUEUE) &&
                     !(locked.command is PlannerCommand.PlaceTask && local?.defaults?.repeat != null) &&
+                    directOccurrences.values.none { it != null && !it.point && !locked.slot.point && it.intersects(locked.slot.startMillis, locked.slot.endMillis) } &&
                     directRoots.values.none { p -> p is SchedulePattern.Once && !p.interval.point && !locked.slot.point &&
                         p.interval.intersects(locked.slot.startMillis, locked.slot.endMillis) }) {
                     uiText("Also edit the locked step whose time or dependency no longer fits.", "请同时修订时间或依赖已不符合的锁定步骤。")
@@ -429,7 +513,8 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
         val ref = o.optString("ref")
         return when (o.string("kind")) {
             "task_add" -> PlannerCommand.TaskAdd(o.input())
-            "task_edit" -> PlannerCommand.TaskEdit(taskId(), o.optString("title"), o.optString("notes"), o.optInt("minutes"), scheduleDefaults=o.defaults())
+            "task_edit" -> PlannerCommand.TaskEdit(taskId(), o.optString("title"), o.optString("notes"), o.optInt("minutes"), scheduleDefaults=o.defaults(),
+                steps=o.steps("taskId" to o.string("taskId")))
             "task_finish" -> PlannerCommand.TaskFinish(taskId())
             "task_remove" -> PlannerCommand.TaskRemove(taskId())
             "queue_order" -> PlannerCommand.QueueOrder(taskIds())
@@ -465,6 +550,7 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
                     ?: throw IllegalArgumentException(uiText("Course times are edited in the timetable.", "请在课表中编辑课程时刻。"))
                 val raw = o.getValue("pattern").jsonObject; val scope = EditScope.valueOf(o.string("scope"))
                 require(key.originalDay != null)
+                require(key !in seen.pendingKeys || scope == EditScope.THIS) { uiText("A pending occurrence can only change THIS occurrence.", "待排发生项只能修改本次。") }
                 val edit = if (raw.string("kind") == "retime") OccurrenceEdit.Retime(raw.int("minuteOfDay"),raw.optString("zone"),
                     raw.int("durationMinutes"),raw.optInt("deltaDays") ?: 0) else when (val p = pattern(raw)) {
                     null -> OccurrenceEdit.Cancel
@@ -551,10 +637,31 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
             rule=o["rule"]?.jsonObject?.toRepeatRule() ?: RepeatRule(RepeatUnit.DAILY))))
         else -> null
     }
+    private fun JsonObject.steps(owner: Pair<String, String>? = null): List<TaskStep>? {
+        val raw = this["steps"] ?: return null
+        require(disclosure.steps) { uiText("Task steps were not shared for this message.", "本条消息未授权任务步骤。") }
+        val existing = if (owner == null || owner.second.startsWith('@')) null else requireNotNull(seen.readSteps(owner)) {
+            uiText("Read this live item's steps before replacing them.", "请先读取该当前事项的步骤，再替换。")
+        }
+        val ids = existing?.mapTo(hashSetOf()) { it.id }
+        val namespace = owner ?: seen.anonymousStepList()
+        return raw.jsonArray.map { e ->
+            val s = e.jsonObject
+            val id = s.string("id")
+            require(id.isNotBlank()) { uiText("A new step needs a nonblank name.", "新增步骤须有非空标识。") }
+            require(ids == null || id in ids || id.startsWith("new:") && id.length > 4) {
+                uiText("Use a step ID read on this item, or new:<unique name> for a new step.", "仅可使用本事项已披露的步骤 ID，或用 new:<唯一名称> 明确新增。")
+            }
+            TaskStep(if (ids != null && id in ids) id else seen.createStep(namespace, id), s.string("title"), s.getValue("checked").jsonPrimitive.boolean)
+        }.validatedSteps()
+    }
+    private fun JsonObject.input() = TaskInput(string("title"), optString("notes").orEmpty(), optInt("minutes") ?: 30,
+        optString("ref"), scheduleDefaults = defaults() ?: neutralDefaults, steps = steps(optString("ref")?.let { "taskId" to "@$it" }).orEmpty())
     private fun edit(o: JsonObject): GraphEdit = when (o.string("kind")) {
         "rename" -> GraphEdit.Rename(o.string("title"))
         "add_node" -> GraphEdit.AddNode(o.string("title"), o.optString("notes").orEmpty(), o.optInt("minutes") ?: 30,
-            o["x"]?.jsonPrimitive?.float ?: 0f, o["y"]?.jsonPrimitive?.float ?: 0f, o.optString("ref"))
+            o["x"]?.jsonPrimitive?.float ?: 0f, o["y"]?.jsonPrimitive?.float ?: 0f, o.optString("ref"),
+            steps = o.steps(o.optString("ref")?.let { "nodeId" to "@$it" }).orEmpty())
         "link_existing" -> {
             val s = o.getValue("source").jsonObject
             val link = if (s.string("kind") == "task") GraphLink.Task(seen.linkTask(s.string("taskId"))) else {
@@ -565,7 +672,8 @@ internal class PlannerTools(private val api: PlannerApi, val page: AssistantPage
             GraphEdit.LinkExisting(link, o["x"]?.jsonPrimitive?.float ?: 0f, o["y"]?.jsonPrimitive?.float ?: 0f, o.optString("ref"))
         }
         "set_linked_completion" -> GraphEdit.SetLinkedCompletion(seen.node(o.string("nodeId")), o.getValue("completed").jsonPrimitive.boolean)
-        "edit_node" -> GraphEdit.EditNode(seen.node(o.string("nodeId")), o.optString("title"), o.optString("notes"), o.optInt("minutes"))
+        "edit_node" -> GraphEdit.EditNode(seen.node(o.string("nodeId")), o.optString("title"), o.optString("notes"), o.optInt("minutes"),
+            steps = o.steps("nodeId" to o.string("nodeId")))
         "move_node" -> GraphEdit.MoveNode(seen.node(o.string("nodeId")), o.getValue("x").jsonPrimitive.float, o.getValue("y").jsonPrimitive.float)
         "remove_node" -> GraphEdit.RemoveNode(seen.node(o.string("nodeId")))
         "add_edge" -> GraphEdit.AddEdge(seen.node(o.string("from")), seen.node(o.string("to")))
@@ -583,7 +691,6 @@ private fun JsonObject.optString(key: String) = this[key]?.jsonPrimitive?.conten
 private fun JsonObject.int(key: String) = getValue(key).jsonPrimitive.int
 private fun JsonObject.optInt(key: String) = this[key]?.jsonPrimitive?.int
 private fun JsonObject.objects(key: String) = getValue(key).jsonArray.map { it.jsonObject }
-private fun JsonObject.input() = TaskInput(string("title"), optString("notes").orEmpty(), optInt("minutes") ?: 30, optString("ref"), scheduleDefaults = defaults() ?: neutralDefaults)
 private fun JsonObject.toRepeatRule() = RepeatRule(RepeatUnit.valueOf(string("unit")),optInt("every") ?: 1,optInt("weekdayMask") ?: 0,
     optInt("monthOrdinal"),this["end"]?.jsonObject?.let { end -> when (end.string("kind")) {
         "count" -> RepeatEnd.Count(end.int("total")); "until" -> RepeatEnd.Until(date(end.string("date")).toEpochDay()); else -> RepeatEnd.Never
@@ -592,13 +699,30 @@ private fun JsonObject.defaults() = this["scheduleDefaults"]?.jsonObject?.let { 
     d["repeat"]?.jsonObject?.toRepeatRule(),d["reminders"]?.jsonArray?.map { raw -> val r = raw.jsonObject
         ReminderRule(r.string("ruleId"),ReminderWhen.BeforeStart(r.int("leadMinutes")*60_000L)) }) }
 
-internal class ToolIds(private val page: AssistantPage, private val disclosure: Disclosure) {
+internal class ToolIds(private val page: AssistantPage?, private val disclosure: Disclosure, includePageIds: Boolean) {
     private val current = buildJsonObject { put("kind", "current") }
     var origin: JsonObject = current
     private val origins = mutableMapOf<Pair<String, String>, JsonObject>()
     private var recording: StepReads? = null
+    private val createdSteps = mutableMapOf<StepAlias, String>()
+    private var anonymousList = 0
+    fun beginStepAliases(inputs: List<PlanInput>) {
+        createdSteps.clear()
+        for (item in inputs) for ((alias, id) in item.locked?.reads?.createdSteps ?: item.createdSteps)
+            if (alias.owner.first != "anonymous") createdSteps[alias] = id
+    }
+    fun anonymousStepList() = "anonymous" to (anonymousList++).toString()
+    fun createStep(owner: Pair<String,String>, label: String): String {
+        val alias = StepAlias(owner,label)
+        val local = checkNotNull(recording).createdSteps
+        return local.getOrPut(alias) {
+            if (owner.first == "anonymous") java.util.UUID.randomUUID().toString()
+            else createdSteps.getOrPut(alias) { java.util.UUID.randomUUID().toString() }
+        }
+    }
     fun <T> record(reads: StepReads, block: () -> T): T {
         recording = reads
+        anonymousList = 0
         return try { block() } finally { recording = null }
     }
     fun granted(kind: String, id: String) {
@@ -615,6 +739,12 @@ internal class ToolIds(private val page: AssistantPage, private val disclosure: 
     val tasks = mutableSetOf<String>()
     val taskNames = mutableMapOf<String, String>()
     val returnedTasks = mutableSetOf<String>()
+    val stepLists = mutableMapOf<Pair<String, String>, List<TaskStep>>()
+    fun readSteps(owner: Pair<String, String>): List<TaskStep>? = stepLists[owner]?.also {
+        used("steps:${owner.first}", owner.second)
+        recording?.stepBaselines?.put(owner, it)
+    }
+    val pendingKeys = mutableSetOf<OccurrenceKey.Schedule>()
     var material: Appearance? = null
     private val imageTokens = mutableMapOf<String,String>()
     private val privateImages = mutableMapOf<String,String>()
@@ -667,7 +797,7 @@ internal class ToolIds(private val page: AssistantPage, private val disclosure: 
     fun freshPhoto(id: String) = requireNotNull(imageTokens[id]) { uiText("The selected wallpaper is no longer in material settings.", "所选壁纸已不在材质设置中。") }
     fun schedule(id: String) = if (id in schedules) id.also { used("scheduleId", it) } else task(id)
     init {
-        when (page) {
+        if (includePageIds) when (page) {
             is AssistantPage.Task -> tasks += page.id
             is AssistantPage.Countdown -> countdowns += page.id
             is AssistantPage.Frame -> frames += page.id

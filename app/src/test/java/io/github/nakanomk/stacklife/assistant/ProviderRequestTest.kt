@@ -70,7 +70,7 @@ class ProviderRequestTest {
                 assertEquals(endpoint, request.url.toString())
                 assertEquals("Bearer $key", request.header("Authorization"))
                 val thinking = if (preset == ServicePreset.DeepSeek) ""","thinking":{"type":"disabled"}""" else ""
-                val expected = """{"model":${JsonPrimitive(preset.model)},"messages":$messages,"tools":$tools,"stream":false,"parallel_tool_calls":false$thinking}"""
+                val expected = """{"model":${JsonPrimitive(preset.model)},"messages":$messages,"tools":$tools,"stream":false,"parallel_tool_calls":true$thinking}"""
                     .encodeToByteArray()
                 val body = requireNotNull(request.body)
                 assertEquals(expected.size.toLong(), body.contentLength())

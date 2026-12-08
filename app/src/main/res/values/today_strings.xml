@@ -5,7 +5,6 @@
     <string name="today_add_task">Add task</string>
     <string name="today_adjust_slot">Adjust time slot</string>
     <string name="today_cancel">Cancel</string>
-    <string name="today_checking">Checking time slot</string>
     <string name="today_checking_slot">Checking time slot…</string>
     <string name="today_choose_date">Choose date: %1$s</string>
     <string name="today_choose_offset">This time occurs twice. Choose a UTC offset.</string>
@@ -39,7 +38,6 @@
     <string name="today_next_day">Next day</string>
     <string name="today_now_at">Now: %1$s</string>
     <string name="today_outside_gap">The task must start and end within the selected free time.</string>
-    <string name="today_positive_minutes">Enter a duration in whole minutes greater than zero.</string>
     <string name="today_previous_day">Previous day</string>
     <string name="today_queue">Queue</string>
     <string name="today_release_resize">Release to change end time</string>

@@ -2,7 +2,6 @@
     <string name="ui_add_task">Add task</string>
     <string name="ui_bottom_nav">Bottom bar</string>
     <string name="ui_edit_task">Edit task</string>
-    <string name="ui_task_not_queued">This task is no longer in the queue.</string>
     <string name="ui_task_not_in_frame">This task is no longer in this frame.</string>
     <string name="ui_read_failed">Could not read your schedule. Your data has not been cleared.</string>
     <string name="ui_settings">Settings</string>
@@ -54,6 +53,7 @@
     <string name="ui_glass_surfaces">Headers, action buttons and courses use glass. Turning it off keeps the same layout.</string>
     <string name="ui_motion_accessibility">Motion &amp; accessibility</string>
     <string name="ui_reduce_motion">Reduce motion</string>
+    <string name="ui_page_swipe_back">Swipe back inside pages</string>
     <string name="ui_reduce_transparency">Reduce transparency</string>
     <string name="ui_increase_contrast">Increase contrast</string>
     <string name="ui_system_haptics">Use system haptics</string>
@@ -71,7 +71,6 @@
     <string name="ui_glass_capsule">Refractive glass capsule</string>
     <string name="ui_goal_reason">Generated for “%1$s”</string>
     <string name="ui_frame_saved">Frame saved. Find it in Workspace.</string>
-    <string name="ui_queue_appended">Added to the end of the queue in this order.</string>
     <string name="ui_done">Done</string>
     <string name="ui_graph_read_failed">Could not read the graph</string>
     <string name="ui_graph_missing">This graph no longer exists</string>
@@ -84,7 +83,6 @@
     <string name="ui_frame_reason_only">Reason (only when saving a frame)</string>
     <string name="ui_data_changed">The data changed. Review the order again.</string>
     <string name="ui_preview_again">Preview again</string>
-    <string name="ui_add_to_queue">Add to queue</string>
     <string name="ui_save_as_frame">Save as frame</string>
     <string name="ui_saving">Saving…</string>
     <string name="ui_topological_order">Generate task order</string>
@@ -119,7 +117,6 @@
     <string name="ui_dependency_order">Do “%1$s” before “%2$s”</string>
     <string name="ui_save_node">Save node</string>
     <string name="ui_node_title">Node title</string>
-    <string name="ui_optional_notes">Notes (optional)</string>
     <string name="ui_move_named">Move “%1$s”</string>
     <string name="ui_save_position">Save position</string>
     <string name="ui_position_x">X coordinate (dp)</string>
@@ -145,7 +142,6 @@
     <string name="markdown_copy_code">Copy code</string>
     <string name="markdown_link_unavailable">Cannot open this link. Only web and email links can be opened.</string>
     <string name="markdown_read_error">Could not format this text. Showing its source:</string>
-    <string name="ui_empty_notes">No notes yet</string>
     <string name="ui_appearance">Appearance</string>
     <string name="ui_assistant">Schedule assistant</string>
     <string name="ui_model_connection">Model connection</string>
@@ -175,7 +171,6 @@
     <string name="ui_no_frames_hint">Save your queue here when interrupted, then add a reason if you like. Or start a new list for later.</string>
     <string name="ui_recent_frames">Available · Most recent first</string>
     <string name="ui_emptied_frames">History · Emptied</string>
-    <string name="ui_frame_summary">%1$s · Originally %2$s · %3$s left</string>
     <string name="card_frame_saved_at">Saved: %1$s</string>
     <string name="card_frame_original_count">Tasks when saved: %1$d</string>
     <string name="card_frame_remaining_count">Remaining: %1$d</string>
@@ -198,7 +193,6 @@
     <string name="ui_empty_frame_hint">This frame is empty. Its original contents are shown below.</string>
     <string name="ui_frame_tasks">Tasks in this frame</string>
     <string name="ui_frame_history_hint">Edit or delete tasks that still belong to the frame. The saved list stays intact.</string>
-    <string name="ui_saved_slot">Scheduled when saved: %1$s to %2$s</string>
     <string name="ui_prepend_detail">Restore in the original order ahead of the current queue.</string>
     <string name="ui_append_detail">Restore in the original order after the current queue.</string>
     <string name="ui_swap_selected">Only Restore all swaps frames. Selected tasks go to the front without saving the current queue.</string>

@@ -43,7 +43,7 @@ class ArchiveCodecTest {
         try { ArchiveCodec.write(AppearanceLayout, mapOf("appearance" to 1), listOf(ArchiveSource(name) { data.inputStream() }), badClose); fail() }
         catch (_: IOException) { }
     }
-    @Test fun fullBackupWritesV2AcceptsV1AndRejectsUnknownVersions() {
+    @Test fun fullBackupWritesV3AcceptsBothPreviousVersionsAndRejectsUnknownVersions() {
         val member = "records/queue.jsonl"
         val wire = ByteArrayOutputStream().also {
             ArchiveCodec.write(FullBackupLayout, mapOf("queue" to 0), listOf(ArchiveSource(member) { byteArrayOf().inputStream() }), it)
@@ -51,10 +51,11 @@ class ArchiveCodecTest {
         val (rows, header) = entries(wire)
         val text = header.second.decodeToString()
         fun read(bytes: ByteArray) = ArchiveCodec.read(FullBackupLayout, bytes.inputStream(), { ByteArrayOutputStream() })
-        assertEquals(2, read(wire).version)
-        fun version(n: Int) = zip(listOf(rows, header.first to text.replace("\"version\":2", "\"version\":$n").encodeToByteArray()))
+        assertEquals(3, read(wire).version)
+        fun version(n: Int) = zip(listOf(rows, header.first to text.replace("\"version\":3", "\"version\":$n").encodeToByteArray()))
         assertEquals(1, read(version(1)).version)
-        invalid(version(0), FullBackupLayout); invalid(version(3), FullBackupLayout)
+        assertEquals(2, read(version(2)).version)
+        invalid(version(0), FullBackupLayout); invalid(version(4), FullBackupLayout)
     }
 
     @Test fun traversalForeignContentUndeclaredMembersAndDuplicateLocalPathsFailClosed() {

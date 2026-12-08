@@ -6,16 +6,21 @@ import io.github.nakanomk.stacklife.planner.OccurrenceKey
 import io.github.nakanomk.stacklife.planner.PlannerCommand
 import io.github.nakanomk.stacklife.planner.SchedulePattern
 import io.github.nakanomk.stacklife.planner.OccurrenceEdit
+import io.github.nakanomk.stacklife.planner.TaskStep
 import java.time.Instant
 import java.time.OffsetDateTime
 import kotlinx.serialization.json.*
 import java.util.PriorityQueue
+
+internal data class StepAlias(val owner: Pair<String, String>, val label: String)
 
 /** Local read provenance, never sent to a provider. A recheck must obtain each identity from its original scope again. */
 internal class StepReads {
     val identities = linkedMapOf<JsonObject, MutableMap<String, MutableSet<String>>>()
     val occurrences = mutableMapOf<String, Pair<OccurrenceKey, JsonObject>>()
     val photos = mutableMapOf<String, String>()
+    val stepBaselines = mutableMapOf<Pair<String, String>, List<TaskStep>>()
+    val createdSteps = mutableMapOf<StepAlias, String>()
 }
 
 internal data class PlanStep(val input: JsonObject, val command: PlannerCommand?, val label: String,
@@ -58,7 +63,7 @@ internal class AssistantPlan(val version: Int, val steps: List<PlanStep>, val ba
     }
 }
 
-internal data class PlanInput(val input: JsonObject, val locked: PlanStep? = null)
+internal data class PlanInput(val input: JsonObject, val locked: PlanStep? = null, val createdSteps: Map<StepAlias,String> = emptyMap())
 
 internal fun planInputs(args: JsonObject, previous: AssistantPlan?): List<PlanInput> {
     if (previous == null) {
@@ -152,18 +157,20 @@ internal fun allocationOrder(inputs: List<PlanInput>): List<Int> {
     for ((i, item) in inputs.withIndex()) if (item.input.text("kind") == "auto_schedule") {
         require(taskSteps.put(item.input.text("taskId")!!, i) == null) { uiText("Schedule each task only once per plan.", "每份方案中每项任务只能自动安排一次。") }
     }
-    if (taskSteps.isEmpty()) return emptyList()
+    val occurrenceSteps = inputs.indices.filter { inputs[it].input.text("kind") == "auto_schedule_occurrence" }
+    if (taskSteps.isEmpty()) return occurrenceSteps
     val outgoing = Array(inputs.size) { mutableListOf<Int>() }; val degree = IntArray(inputs.size)
     for ((_, i) in taskSteps) for (id in inputs[i].input.afterTasks().distinct()) {
         val predecessor = requireNotNull(taskSteps[id]) { uiText("A scheduling dependency is missing from the plan.", "方案中缺少排程所依赖的任务。") }
         outgoing[predecessor] += i; degree[i]++
     }
     val ready = PriorityQueue<Int>(); taskSteps.values.filterTo(ready) { degree[it] == 0 }
+    ready.addAll(occurrenceSteps)
     return buildList {
         while (ready.isNotEmpty()) {
             val i = ready.remove(); add(i); for (next in outgoing[i]) if (--degree[next] == 0) ready.add(next)
         }
-        require(size == taskSteps.size) { uiText("Scheduling dependencies contain a cycle.", "排程依赖成环。") }
+        require(size == taskSteps.size + occurrenceSteps.size) { uiText("Scheduling dependencies contain a cycle.", "排程依赖成环。") }
     }
 }
 

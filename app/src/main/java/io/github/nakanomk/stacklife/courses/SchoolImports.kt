@@ -5,7 +5,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import io.github.nakanomk.stacklife.R
 import io.github.nakanomk.stacklife.WorkspaceViewModel
-import io.github.nakanomk.stacklife.i18n.uiText
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -13,7 +12,6 @@ import java.time.ZoneId
 interface CourseCalendar {
     val zone: ZoneId
     fun periods(term: TermSpec, date: LocalDate): List<PeriodTime>
-    fun scheduleDescription(term: TermSpec): String
 }
 
 internal enum class ImportEntry { WEB, FILE }
@@ -42,7 +40,3 @@ internal fun sourceLabel(source: String): String = when (source) {
 }
 
 internal fun calendarFor(source: String): CourseCalendar? = if (source == MANUAL_SOURCE) SchoolImports.default.calendar else SchoolImports.calendars[source]
-
-internal fun TermSpec.calendarSummary(calendar: CourseCalendar?): String =
-    uiText({ "Week one: $firstMonday · $weeks weeks" }, { "首周 $firstMonday · $weeks 周" }) +
-        (calendar?.let { " · ${it.scheduleDescription(this)}" } ?: "")

@@ -39,6 +39,7 @@ internal fun BackupPart.label(): String = when (this) {
     BackupPart.HISTORY -> uiText("Conversation history and files", "对话记录与附件")
     BackupPart.PREFERENCES -> uiText("App preferences and widget templates", "应用偏好与小组件配置模板")
     BackupPart.CONNECTION -> uiText("Model connection", "模型连接")
+    BackupPart.ENERGY -> uiText("Energy and learning records", "精力与学习记录")
 }
 internal val backupTitle: String get() = uiText("Backup and restore", "备份与恢复")
 private fun secretHint(included: Boolean) = if (included) uiText("Contains a readable API key.", "含可读取的 API Key。")
@@ -136,7 +137,8 @@ internal fun BackupScreen(archive: FullBackup, back: () -> Unit) {
                     CheckRow(uiText("Include the API key if configured", "包含已配置的 API Key"), includeKey, !transfer.busy) { includeKey = !includeKey }
                     if (includeKey) Hint(uiText("The exported ZIP is not encrypted. Anyone with the file can use a saved key.", "导出的 ZIP 不加密。拿到文件的人可读取并使用已保存的密钥。"))
                 }
-                Hint(uiText("Up to 128 MiB, 255 data members and 8,192 records per category. No downloads, permissions or pending proposals.", "上限 128 MiB、255 个数据成员、每类 8,192 条记录。不含下载、系统权限或待确认提案。"))
+                if (BackupPart.ENERGY.wire in chosen) Hint(uiText("This unencrypted file will include your energy ratings and completion records.", "文件不加密，将包含精力自评与完成记录。"))
+                Hint(uiText("Up to 128 MiB and 255 data members. Energy: up to 65,536 records; other categories: 8,192.", "上限 128 MiB、255 个数据成员。精力记录最多 65,536 条，其他分类最多 8,192 条。"))
                 Primary(uiText("Export selected…", "导出所选分类…"), chosen.isNotEmpty() && !transfer.busy) {
                     if (includeKey && BackupPart.CONNECTION.wire in chosen) warning = true else createFile()
                 }

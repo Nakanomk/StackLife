@@ -27,6 +27,9 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
+import top.yukonga.miuix.kmp.nav.core.ProvideNavEntryBackScope
+import top.yukonga.miuix.kmp.nav.core.rememberNavEntryDispatcherOwner
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.drawBackdrop
 import top.yukonga.miuix.kmp.blur.ProgressiveBlur
@@ -99,9 +102,12 @@ internal fun PagerPane(selected: Boolean, visible: Boolean, modifier: Modifier =
     if (!selected) SideEffect { if (focused) focus.clearFocus(force = true) }
     Box(semantics.fillMaxSize().then(viewport).then(modifier).onFocusChanged { focused = it.hasFocus }
         .focusProperties { onEnter = { if (!selected) cancelFocusChange() } }.focusGroup()) {
-        CompositionLocalProvider(LocalRootBottom provides pageInsets,
-            LocalPlannerGlassAllowed provides ((retainedViewport != null || visible) && LocalPlannerGlassAllowed.current),
-            LocalRouteOriginsEnabled provides (selected && LocalRouteOriginsEnabled.current), content = content)
+        val dispatcher = LocalNavigationEventDispatcherOwner.current?.let { rememberNavEntryDispatcherOwner(selected, it) }
+        ProvideNavEntryBackScope(dispatcher) {
+            CompositionLocalProvider(LocalRootBottom provides pageInsets,
+                LocalPlannerGlassAllowed provides ((retainedViewport != null || visible) && LocalPlannerGlassAllowed.current),
+                LocalRouteOriginsEnabled provides (selected && LocalRouteOriginsEnabled.current), content = content)
+        }
     }
 }
 

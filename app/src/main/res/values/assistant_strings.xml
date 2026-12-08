@@ -7,7 +7,7 @@
     <string name="assistant_message_placeholder">"Message your schedule assistant"</string>
     <string name="assistant_send">"Send message · %1$s"</string>
     <string name="assistant_send_scope">"%1$s → %2$s"</string>
-    <string name="assistant_scope_all">"All planner areas on demand, including notes, frame reasons and class names/locations"</string>
+    <string name="assistant_scope_all">"All planner areas, including notes, steps, frame reasons, class names and locations, and daily energy summaries (up to 28 days per query)."</string>
     <string name="assistant_confirm_version">"Apply plan %1$d?"</string>
     <string name="assistant_enhanced_review">"This batch needs extra review. Apply all the displayed changes together?"</string>
     <string name="assistant_review_only">"Apply the displayed changes to this device?"</string>
@@ -16,7 +16,7 @@
     <string name="assistant_loading_settings">"Reading local service settings. No network request has been made."</string>
     <string name="assistant_offline_help">"You can plan offline. Configure a model service to send messages. Your draft stays on this device."</string>
     <string name="assistant_proposal_help">"This device calculated the changes below. Apply commits only this proposal; discarding it writes nothing."</string>
-    <string name="assistant_privacy_help">"Send authorizes the displayed scope for this message. The configured service receives only the data it queries. Use Adjust data scope to narrow access. Opening history stays offline."</string>
+    <string name="assistant_privacy_help">"Send uses the displayed scope. Planner data is queried only as needed. Your scope choices stay with this chat; new and resumed chats start with all areas. Opening history stays offline."</string>
     <string name="assistant_page_title">"%1$s assistant"</string>
     <string name="assistant_notice_description">"%1$s and details"</string>
     <string name="assistant_expanded">"Expanded"</string>
@@ -29,7 +29,6 @@
     <string name="assistant_share_classes">"Send class names and locations"</string>
     <string name="assistant_not_connected">"No model service configured"</string>
     <string name="assistant_preview">"Proposed changes · Not yet applied"</string>
-    <string name="assistant_change">"%1$s: %2$s → %3$s"</string>
     <string name="assistant_empty_hint">"Ask about your schedule or describe a change you want to make."</string>
     <string name="assistant_configure_service">"Configure model service"</string>
     <string name="assistant_saving">"Saving confirmed changes…"</string>
@@ -54,7 +53,7 @@
     <string name="assistant_model_name">"Model name"</string>
     <string name="assistant_keep_key">"API key (leave blank to keep the current key)"</string>
     <string name="assistant_anthropic_key">"Use an Anthropic API key for your workspace."</string>
-    <string name="assistant_service_privacy">"Saving does not contact the service. Send delivers your message directly to %1$s. By default the service may query all planner areas, including notes, frame reasons and class names/locations. Narrow the scope before sending. The key is encrypted locally and sent only in the authorization header."</string>
+    <string name="assistant_service_privacy">"Saving does not contact the service. Send delivers your message directly to %1$s. All planner areas are available on request by default, including notes, steps, frame reasons, class details and daily energy summaries. You can narrow access before sending. The key is encrypted locally and used only in the authorization header."</string>
     <string name="assistant_save_service">"Save service settings"</string>
     <string name="assistant_remove_service">"Remove local configuration"</string>
     <string name="assistant_remove_service_title">"Remove model service?"</string>
@@ -68,7 +67,7 @@
     <string name="assistant_empty_history">"No conversations yet"</string>
     <string name="assistant_view_conversation">"View conversation"</string>
     <string name="assistant_local_record">"Local record"</string>
-    <string name="assistant_history_recipient">"Continuing sends recent messages to %1$s · %2$s"</string>
+    <string name="assistant_history_recipient">"Continue with %1$s · %2$s. Recent messages are included unless you narrow the scope. Past approvals are never reused."</string>
     <string name="assistant_repair_to_continue">"Fix service settings to continue"</string>
     <string name="assistant_configure_to_continue">"Configure a model service to continue"</string>
     <string name="assistant_delete_title">"Delete this conversation?"</string>

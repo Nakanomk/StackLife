@@ -23,7 +23,7 @@ class ChatTransportPerformanceTest {
     }
 
     private fun measureRequest(label: String, messages: JsonArray) {
-        val expected = """{"model":"fixture-model","messages":$messages,"tools":$plannerToolDefinitions,"stream":false,"parallel_tool_calls":false}""".encodeToByteArray()
+        val expected = """{"model":"fixture-model","messages":$messages,"tools":$plannerToolDefinitions,"stream":false,"parallel_tool_calls":true}""".encodeToByteArray()
         val ns = LongArray(30)
         for (i in -5 until ns.size) {
             Buffer().use { sink ->

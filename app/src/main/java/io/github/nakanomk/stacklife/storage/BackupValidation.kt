@@ -34,9 +34,25 @@ internal class BackupSchedules(records:List<BackupRecord>) {
         val exception=exceptions[link.scheduleId to link.originalDate]
         return if(exception!=null) exception.moved else segments[link.scheduleId]?.segmentFor(link.originalDate)?.intervalOn(link.originalDate,zone)
     }
+    fun available(link:GraphLink.Occurrence,owner:Owner?):Boolean {
+        val r=roots[link.scheduleId] ?: return false
+        return interval(link,owner)!=null || (r.enabled && r.once==null && r.role==null && (owner==Owner.FRAME || owner==Owner.QUEUE)
+            && exceptions[link.scheduleId to link.originalDate]?.pendingFrom!=null)
+    }
+    fun effortSource(s:EnergySubject,tasks:Map<String,BTask>,classes:Set<CourseOccurrenceId>):Boolean = when(s) {
+        is EnergySubject.Task -> tasks[s.taskId]?.let { it.owner!=Owner.REMOVED }==true
+        is EnergySubject.Occurrence -> when(val k=s.key) {
+            is OccurrenceKey.Course -> k.occurrence in classes
+            is OccurrenceKey.Schedule -> {
+                val day=k.originalDay; val r=roots[k.scheduleId]
+                day!=null && r!=null && r.once==null && (r.role!=null || tasks[k.scheduleId]?.let { it.owner!=Owner.REMOVED }==true) &&
+                    (exceptions[k.scheduleId to day]?.let { it.moved!=null || it.pendingFrom!=null } ?: (segments[k.scheduleId]?.segmentFor(day)?.intervalOn(day,zone)!=null))
+            }
+        }
+    }
     fun live(link:GraphLink,tasks:Map<String,BTask>):Boolean = when(link) {
         is GraphLink.Task -> tasks[link.taskId]?.let { it.owner!=Owner.REMOVED }==true
-        is GraphLink.Occurrence -> interval(link,tasks[link.scheduleId]?.owner)!=null
+        is GraphLink.Occurrence -> available(link,tasks[link.scheduleId]?.owner)
     }
 }
 internal fun validateBackup(parts:Set<BackupPart>,records:List<BackupRecord>) {
@@ -45,6 +61,7 @@ internal fun validateBackup(parts:Set<BackupPart>,records:List<BackupRecord>) {
     val tasks=records.filterIsInstance<BTask>().associateBy { it.id }
     for(t in tasks.values) {
         validId(t.id); require(t.id !in routineIds && t.title.isNotBlank() && t.minutes>=0)
+        require(t.steps.validatedSteps()==t.steps)
         require((t.owner==Owner.FRAME)==(t.frameId!=null) && (t.owner==Owner.QUEUE)==(t.position!=null)) { "Invalid task ownership" }
         require(t.owner==Owner.DONE || (t.completedFromPosition==null && t.completedFromFrame==null))
         require(t.completedFromPosition==null || t.completedFromPosition>=0 && t.completedFromFrame==null)
@@ -60,7 +77,9 @@ internal fun validateBackup(parts:Set<BackupPart>,records:List<BackupRecord>) {
             validId(i.taskId); require(i.title.isNotBlank() && i.minutes>=0)
             require(if(i.referenceOnly) i.ownedTaskId==null else i.ownedTaskId==i.taskId && owned.add(i.taskId) && i.occurrenceDay==null)
             require(i.referenceOnly || i.taskId !in routineIds)
-            i.occurrenceDay?.let { require(it in civil && i.saved?.occurrenceInterval!=null) }
+            require(i.steps.validatedSteps()==i.steps)
+            if(i.pendingOccurrence) require(i.referenceOnly && i.occurrenceDay!=null && i.saved?.schedule?.pattern is SchedulePattern.Series && i.saved.schedule.role==null && i.saved.occurrenceInterval==null)
+            i.occurrenceDay?.let { require(it in civil && (i.saved?.occurrenceInterval!=null || i.pendingOccurrence)) }
             i.saved?.let { s -> require(s.payloadVersion==2 && s.schedule.id==i.taskId); s.occurrenceInterval?.let(::validInterval)
                 when(val p=s.schedule.pattern) { is SchedulePattern.Once -> validInterval(p.interval); is SchedulePattern.Series -> require(p.segments.all { it.validFor(s.schedule.role) }) }
             }
@@ -76,16 +95,32 @@ internal fun validateBackup(parts:Set<BackupPart>,records:List<BackupRecord>) {
         require(if(s.role==null) s.taskId==s.id && s.sourceOwner!=null && s.sourceOwner!=Owner.REMOVED && s.id !in routineIds
             else s.role.scheduleId==s.id && s.taskId==null && s.sourceOwner==null && s.once==null)
         if(s.sourceOwner!=null && s.sourceOwner.authority() in parts) require(tasks[s.taskId]?.owner==s.sourceOwner) { "Schedule source identity is absent or contradictory" }
-        if(s.once==null) require(s.id in schedules.segments || schedules.exceptions.values.any { it.scheduleId==s.id && it.moved!=null } || !s.enabled) else { require(s.id !in schedules.segments); validInterval(s.once) }
+        if(s.once==null) require(s.id in schedules.segments || schedules.exceptions.values.any { it.scheduleId==s.id && (it.moved!=null || it.pendingFrom!=null) } || !s.enabled) else { require(s.id !in schedules.segments); validInterval(s.once) }
     }
     for((id,p) in schedules.segments) { val root=schedules.roots.getValue(id); require(p.segments.all { it.validFor(root.role) }) }
-    for(e in schedules.exceptions.values) { require(schedules.roots.getValue(e.scheduleId).once==null && e.originalDay in civil); e.moved?.let(::validInterval) }
+    for(e in schedules.exceptions.values) { val root=schedules.roots.getValue(e.scheduleId); require(root.once==null && e.originalDay in civil)
+        e.moved?.let(::validInterval); e.pendingFrom?.let { require(root.role==null && e.moved==null); validInterval(it) } }
     val terms=records.filterIsInstance<BTerm>().associateBy { it.id to it.source }
     val specs=mutableMapOf<String,TermSpec>()
     for(t in terms.values) { val spec=t.row().spec(); require(spec.problem()==null && calendarFor(t.source)!=null); require(specs.put(t.id,spec).let { it==null || it==spec }) }
     val classes=records.filterIsInstance<BClass>().associateBy { CourseOccurrenceId.of(it.termId,it.source,it.meeting) }
     for((k,c) in classes) { require((k.termId to k.source) in terms && courseFieldProblem(k.title,k.room)==null)
         require(calendarFor(k.source)?.meetingOrNull(specs.getValue(k.termId),k.week,k.day,k.title,k.room,k.firstPeriod,k.lastPeriod)==c.meeting) { "Class time does not match its term and periods" }
+    }
+    for(e in records.filterIsInstance<BEffort>()) {
+        require(e.assignmentVersion in 0 until Long.MAX_VALUE && e.subject.canonical()==e.subject && e.labelKey.length==64 && e.labelKey.all { it in '0'..'9' || it in 'a'..'f' })
+        val id=e.subject.taskIdentity(); val course=(e.subject as? EnergySubject.Occurrence)?.key is OccurrenceKey.Course
+        require(if(course || id in routineIds) e.sourceOwner==null else e.sourceOwner!=null && e.sourceOwner!=Owner.REMOVED)
+        if(e.sourceOwner != null) require(tasks[id]?.owner == e.sourceOwner) { "Contradictory effort source ownership" }
+        val occurrence=e.subject is EnergySubject.Occurrence
+        if(!occurrence || course || BackupPart.TODAY in parts) require(schedules.effortSource(e.subject,tasks,classes.keys))
+    }
+    for(d in records.filterIsInstance<BEnergyDay>()) { require(d.day in civil); ZoneId.of(d.zoneId) }
+    for(o in records.filterIsInstance<BEnergyObservation>()) {
+        require(o.subject.canonical()==o.subject && o.value.recordedDay in civil && o.familyKey.isNotBlank() && (o.plannedMillis==null || o.plannedMillis>=0))
+        when(val s=o.subject) { is EnergySubject.Task -> validId(s.taskId); is EnergySubject.Occurrence -> validKey(s.key) }
+        val day=LocalDate.ofEpochDay(o.value.recordedDay); val z=ZoneId.of(o.value.zoneId)
+        require(o.value.actualMinutes?.toLong()?.let { it in 0..java.time.Duration.between(day.atStartOfDay(z),day.plusDays(1).atStartOfDay(z)).toMinutes() }!=false)
     }
     records.filterIsInstance<BCompletion>().forEach { validKey(it.key) } // Historical marks may outlive their series or course.
     val policies=records.filterIsInstance<BPolicy>().associateBy { it.subject }; val rules=records.filterIsInstance<BRule>().groupBy { it.subject }
@@ -114,6 +149,7 @@ internal fun validateBackup(parts:Set<BackupPart>,records:List<BackupRecord>) {
     require(nodes.keys.all(graphIds::contains) && edges.keys.all(graphIds::contains)); for(g in graphs) {
         validId(g.id); require(g.title.isNotBlank()); val links=HashSet<GraphLink>()
         val ns=nodes[g.id].orEmpty().map { n -> n.node.also { v -> validId(v.id); require(v.title.isNotBlank() && v.minutes>=0 && v.x.isFinite() && v.y.isFinite() && v.linkState==null && v.creationOrder in 0 until Long.MAX_VALUE)
+            require(v.steps.validatedSteps(template=v.link==null)==v.steps)
             val link=v.link; require(link==null || links.add(link)); require(n.linkedTaskId==null || n.sourceOwner!=null); when(link) {
                 null -> require(!n.sourceAvailable && n.linkedTaskId==null)
                 is GraphLink.Task -> { validId(link.taskId); require(link.taskId !in routineIds && (n.linkedTaskId==null || n.linkedTaskId==link.taskId) && n.sourceAvailable==(n.sourceOwner!=null && n.sourceOwner!=Owner.REMOVED)) }

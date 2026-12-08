@@ -69,8 +69,9 @@ private fun variant(kind: String, vararg fields: Pair<String, Shape>) = kind to 
 private fun variants(vararg shapes: Pair<String, Shape>) = Variants(mapOf(*shapes))
 
 private val minutes = positiveRange(0, Int.MAX_VALUE)
-private val taskFields = arrayOf("title" to text, "notes?" to text, "minutes?" to minutes, "ref?" to text)
-private val editFields = arrayOf("title?" to text, "notes?" to text, "minutes?" to minutes)
+private val steps = Items(Record("id" to text, "title" to text, "checked" to boolean), min = 0)
+private val taskFields = arrayOf("title" to text, "notes?" to text, "minutes?" to minutes, "ref?" to text, "steps?" to steps)
+private val editFields = arrayOf("title?" to text, "notes?" to text, "minutes?" to minutes, "steps?" to steps)
 private val daily = arrayOf("fromDate" to text, "minuteOfDay" to positiveRange(0, 1439), "zone?" to text,
     "durationMinutes" to minutes, "throughDate?" to text)
 private val repeatRule = Record("unit" to choices("DAILY","WEEKLY","MONTHLY","YEARLY"), "every?" to positiveRange(1,99),
@@ -134,6 +135,8 @@ private val commands = variants(
     variant("auto_schedule", "contextId" to text, "taskId" to text,
         "windows" to Items(Record("start" to text, "end" to text), max = 28),
         "durationMinutes?" to minutes, "afterTaskIds?" to Items(text, min = 0, max = 64)),
+    variant("auto_schedule_occurrence", "contextId" to text, "occurrenceId" to text,
+        "windows" to Items(Record("start" to text, "end" to text), max = 28), "durationMinutes?" to minutes),
     variant("task_finish", "taskId" to text), variant("task_remove", "taskId" to text), variant("queue_order", "taskIds" to Items(text)),
     variant("frame_create", "reason" to text, "tasks" to Items(Record(*taskFields)), "ref?" to text),
     variant("frame_push", "reason?" to text, "taskIds" to Items(text), "ref?" to text),
@@ -173,6 +176,7 @@ private fun query(kind: String, vararg fields: Pair<String, Shape>) = variant(ki
 private val queries = variants(
     query("countdowns"), query("countdown", "countdownId" to text),
     query("planning_context", "fromDate" to text, "throughDate" to text, "zone" to text),
+    query("energy_summary", "fromDate" to text, "throughDate" to text, "zone" to text),
     query("current"), query("queue"), query("task", "taskId" to text), query("frames"), query("frame", "frameId" to text),
     query("graphs"), query("graph", "graphId" to text), query("node", "graphId" to text, "nodeId" to text),
     query("goal", "graphId" to text, "goalId" to text), query("day", "date" to text), query("terms"),

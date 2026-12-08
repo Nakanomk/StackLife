@@ -120,6 +120,25 @@ class AppUpdatesTest {
         }
     }
 
+    @Test fun cachedGitHubNotesRenderHeadingsListAndCodeInsteadOfMarkdownDelimiters() {
+        val body = "## 发布说明\n\n- **离线课表**\n\n```text\nstacklife\n```"
+        val checked = AppUpdates(context) { offer.copy(notes = body) }
+        ui.runOnIdle { checked.checkRelease() }
+        ui.waitUntil { checked.status.value.last?.offer?.notes == body }
+        val cached = AppUpdates(context) { error("Reading cached notes must not contact GitHub") }
+        ui.setContent { StackLifeTheme(Appearance()) { UpdateScreen(cached) {} } }
+        val page = ui.onNodeWithTag("updates-page")
+        page.performScrollToNode(hasTestTag("update-status"))
+        ui.waitUntil(6_000) { ui.onAllNodesWithText("发布说明").fetchSemanticsNodes().isNotEmpty() }
+        page.performScrollToNode(hasText("离线课表", substring = true))
+        ui.onNodeWithText("离线课表", substring = true).assertIsDisplayed()
+        page.performScrollToNode(hasText("stacklife\n"))
+        ui.onNodeWithText("stacklife\n").assertIsDisplayed()
+        ui.onNodeWithText(ui.activity.getString(R.string.markdown_copy_code)).assertHasClickAction()
+        ui.onNodeWithText("## 发布说明", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("**离线课表**", substring = true).assertDoesNotExist()
+    }
+
     @Test fun openingThePageOrSelectingAChannelDoesNotScanAndExplicitFailureIsVisible() {
         var requests = 0
         val updates = AppUpdates(context) { requests++; throw ReleaseFailure(ReleaseProblem.NETWORK, "Offline fixture") }

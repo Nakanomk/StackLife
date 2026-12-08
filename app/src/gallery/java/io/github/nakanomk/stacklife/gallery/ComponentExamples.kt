@@ -32,7 +32,7 @@ private const val preferenceSource = "BiliPai 5893c2c80739e3759ac64ae5f232cf03a9
 internal val componentExamples: List<GalleryEntry> = listOf(
     GalleryEntry("component-theme-roles", GalleryGroup.COMPONENT, "Type & color roles",
         "StackLifeTheme.kt",
-        "StackLifeTheme.kt · workspace/WorkspaceUi.kt (SectionTitle, Hint) · MaterialKolor 6.0.0 (83864a90eeb6f16f63295bceda40a4e795baa860)",
+        "StackLifeTheme.kt · workspace/WorkspaceUi.kt (SectionTitle, Hint) · MaterialKolor 6.1.0 (48c8455f80bdc9516bbe7796a774d5feda818ba5)",
         "$composeLicense · MaterialKolor MIT / color utilities Apache-2.0",
         "The installed theme supplies the actual type scale and foreground/background pairs; no palette is stored in the example.",
         "Change the catalog theme and font size; compare the same labels on each container.") { ThemeRolesExample() },
@@ -62,6 +62,24 @@ internal val componentExamples: List<GalleryEntry> = listOf(
         "$composeLicense · MaterialKolor MIT / color utilities Apache-2.0 · Miuix Apache-2.0",
         "The unmodified grid reads the Gallery term. Dates open its actual day sheet, including the no-classes branch; tile detail reads the very same stored occurrence. No import or web route.",
         "Tap a tile and inspect its room and periods; close it. Tap a date without tiles and check the empty-day message.") { CourseGridExample() },
+    GalleryEntry("workflow-steps", GalleryGroup.COMPONENT, "Task steps", "workspace/TaskSteps.kt",
+        "Mintlify steps.mdx 8784792b · workspace/Details.kt", composeLicense,
+        "Numbered steps on a real Gallery task. Each check is independent of task completion.",
+        "Check one step; edit the task and move it without changing its identity.") {
+        MotionWorkbench(io.github.nakanomk.stacklife.planner.Destination.WORKSPACE, example = "workflow-steps")
+    },
+    GalleryEntry("workflow-slot", GalleryGroup.COMPONENT, "Schedule editor", "today/SlotEditor.kt",
+        "workspace/WorkspaceUi.kt · $preferenceSource", composeLicense,
+        "First placement of an unassigned Gallery task uses the production time and review groups.",
+        "Change a time, tap Complete, and cancel the discard confirmation.") {
+        MotionWorkbench(io.github.nakanomk.stacklife.planner.Destination.TODAY, example = "workflow-slot")
+    },
+    GalleryEntry("workflow-energy", GalleryGroup.COMPONENT, "Local energy log", "energy/EnergyScreen.kt",
+        "energy/EnergyScreen.kt · workspace/WorkspaceUi.kt", composeLicense,
+        "Daily load and manual review use the isolated Gallery planner.",
+        "Enable learning, rate today, and compare the 7-day and 28-day views.") {
+        MotionWorkbench(io.github.nakanomk.stacklife.planner.Destination.TODAY, example = "workflow-energy")
+    },
     componentWallpaperEntry,
 )
 

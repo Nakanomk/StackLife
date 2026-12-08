@@ -108,7 +108,7 @@ internal fun rememberAppearanceTransfer(planner: PlannerApi, store: BackgroundSt
     }
     return {
         FormGroup(frosted = true) {
-            SectionTitle(stringResource(R.string.transfer_title)); Hint(stringResource(R.string.transfer_scope))
+            FormRow { SettingHeading(stringResource(R.string.transfer_title), stringResource(R.string.transfer_scope)) }
             if (!available) Hint(stringResource(R.string.transfer_pending_edit))
             Secondary(stringResource(R.string.transfer_export), available && running == null) { pick { create.launch("stacklife-appearance.zip") } }
             Secondary(stringResource(R.string.transfer_import), available && running == null) {

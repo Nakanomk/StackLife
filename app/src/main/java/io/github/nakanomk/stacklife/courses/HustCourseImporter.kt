@@ -27,10 +27,6 @@ const val HUST_SOURCE = "hust-hub"
 
 private object HustCalendar : CourseCalendar {
     override val zone: ZoneId = ZoneId.of("Asia/Shanghai")
-    override fun scheduleDescription(term: TermSpec): String = with(term) {
-        (if (initial == BellSchedule.SUMMER) uiText("Summer schedule", "夏令作息") else uiText("Winter schedule", "冬令作息")) +
-            (switchDate?.let { uiText({ ", switching on $it" }, { "，$it 起切换" }) } ?: "")
-    }
     override fun periods(term: TermSpec, date: LocalDate): List<PeriodTime> = with(term) {
         if ((initial == BellSchedule.SUMMER) xor (switchDate != null && !date.isBefore(switchDate))) summer else winter
     }

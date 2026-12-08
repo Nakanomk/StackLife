@@ -10,8 +10,6 @@ import java.io.InputStreamReader
 import java.io.StringReader
 import java.security.MessageDigest
 
-private const val MAX_RECORDS=8192
-private const val MAX_RECORD_BYTES=8L*1024*1024
 internal val backupFormat=Json { encodeDefaults=true }
 internal class IncomingTables private constructor(internal val parts:Set<BackupPart>,internal val records:List<BackupRecord>,internal val available:Set<BackupPart> = parts) {
     companion object {
@@ -32,7 +30,8 @@ internal class TableReplacement internal constructor(val counts:Map<BackupPart,B
     val stamp:String,private val replace:(Long)->Unit) {
     suspend fun apply(revision:Long) { check(conflicts.isEmpty()) { "Resolve backup conflicts before replacing data" }; replace(revision) }
 }
-internal class BackupTables(private val db:PlannerDatabase) {
+internal class BackupTables(private val db:PlannerDatabase, private val recordLimit:(BackupPart)->Int = { it.recordLimit },
+    private val byteLimit:(BackupPart)->Long = { it.byteLimit }) {
     suspend fun export(parts:Set<BackupPart>,directory:File):ExportedTables {
         require(directory.isDirectory || directory.mkdirs())
         val counts=linkedMapOf<BackupPart,Int>(); val photos=linkedSetOf<String>(); val attachments=linkedMapOf<String,io.github.nakanomk.stacklife.assistant.ChatAttachment>()
@@ -40,9 +39,9 @@ internal class BackupTables(private val db:PlannerDatabase) {
             val rows=ArrayList<BackupRecord>(); var bytes=0L
             File(directory,"${part.wire}.jsonl").outputStream().buffered().use { out ->
                 db.capture(setOf(part)) { row ->
-                    require(rows.size<MAX_RECORDS) { "${part.wire}: more than $MAX_RECORDS records" }
+                    require(rows.size<recordLimit(part)) { "${part.wire}: exceeds ${recordLimit(part)} records" }
                     val line=backupFormat.encodeToString<BackupRecord>(row).toByteArray(Charsets.UTF_8)
-                    bytes+=line.size+1L; require(bytes<=MAX_RECORD_BYTES) { "${part.wire}: exceeds 8 MiB" }
+                    bytes+=line.size+1L; require(bytes<=byteLimit(part)) { "${part.wire}: exceeds ${byteLimit(part)} bytes" }
                     out.write(line); out.write(10); rows.add(row)
                 }
             }
@@ -52,15 +51,16 @@ internal class BackupTables(private val db:PlannerDatabase) {
         return ExportedTables(counts,BackupFiles(photos,attachments))
     }
 
-    fun read(parts:Set<BackupPart>,directory:File,version:Int = 2):IncomingTables {
+    fun read(parts:Set<BackupPart>,directory:File,version:Int = 3):IncomingTables {
+        require(version in 1..3 && (version >= 3 || BackupPart.ENERGY !in parts))
         val selected=parts-BackupPart.CONNECTION; val rows=ArrayList<BackupRecord>()
         for(part in selected) {
-            val file=File(directory,"${part.wire}.jsonl"); require(file.isFile && file.length()<=MAX_RECORD_BYTES) { "Missing or oversized ${part.wire} records" }
+            val file=File(directory,"${part.wire}.jsonl"); require(file.isFile && file.length()<=byteLimit(part)) { "Missing or oversized ${part.wire} records" }
             val begin=rows.size
             InputStreamReader(file.inputStream(),Charsets.UTF_8.newDecoder()).buffered().use { reader ->
                 while(true) {
                     val line=reader.readLine() ?: break
-                    require(rows.size-begin<MAX_RECORDS) { "${part.wire}: more than $MAX_RECORDS records" }
+                    require(rows.size-begin<recordLimit(part)) { "${part.wire}: exceeds ${recordLimit(part)} records" }
                     try {
                         validateJsonShape(line)
                         val row=decodePortableRow(line,version); require(row.part()==part); rows.add(row)
@@ -132,8 +132,9 @@ private fun emptyDayRoots():List<BackupRecord> = buildList {
 /** StoredAppearance migrates old on-device chat rows. That permissive migration must not drop
  * unknown fields or normalize an invalid navigation list supplied by a v1 transfer. */
 private fun decodePortableRow(line:String, version:Int):BackupRecord {
-    require(version in 1..2)
+    require(version in 1..3)
     val wire = backupFormat.parseToJsonElement(line).jsonObject
+    if(version < 3) requireLegacyWorkflow(wire)
     if (version == 1 && wire["type"] == JsonPrimitive("segment")) require(wire.getValue("value").jsonObject.keys.all(legacySegmentFields::contains))
     val fields = if (version == 1) upgradeV1Snapshot(wire).jsonObject else wire
     val saved = wire["saved"] as? JsonObject
@@ -154,4 +155,16 @@ private fun decodePortableRow(line:String, version:Int):BackupRecord {
         checkSide("before",change.before); checkSide("after",change.after)
     }
     return row
+}
+
+private fun requireLegacyWorkflow(value:JsonElement) {
+    when(value) {
+        is JsonArray -> value.forEach(::requireLegacyWorkflow)
+        is JsonObject -> {
+            require(value.keys.none { it == "steps" || it == "pendingOccurrence" || it == "pendingFrom" || it == "overlapCount" })
+            require((value["type"] as? JsonPrimitive)?.content !in setOf("energy","energySettings","energyEffort","energyDay","energyObservation"))
+            value.values.forEach(::requireLegacyWorkflow)
+        }
+        else -> Unit
+    }
 }

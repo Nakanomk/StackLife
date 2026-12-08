@@ -13,6 +13,7 @@ internal fun PlannerDatabase.writeReplacement(selected:Set<BackupPart>,outgoing:
     for(r in outgoing) when(r) {
         is BCompletion -> schedules.reopen(r.key.storageKey())
         is BPolicy -> schedules.deletePolicy(r.subject.storageKey())
+        is BEffort -> energyDao().removeEffort(r.subject.storageKey())
         else -> Unit
     }
     if(BackupPart.TODAY in selected) backup.clearSchedules()
@@ -24,12 +25,12 @@ internal fun PlannerDatabase.writeReplacement(selected:Set<BackupPart>,outgoing:
     if(taskWrites.isNotEmpty()) backup.putTasks(taskWrites.map { it.row() })
     for(id in taskDeletes) backup.deleteTask(id)
     if(BackupPart.STACK in selected) planner.insertItems(incoming.filterIsInstance<BItem>().map { i ->
-        FrameItemRow(i.frameId,i.position,i.taskId,i.title,i.notes,i.minutes,i.saved?.let { snapshotJson.encodeToString(it) },i.referenceOnly,i.occurrenceDay,i.ownedTaskId,i.icon,i.scheduleDefaults.stored())
+        FrameItemRow(i.frameId,i.position,i.taskId,i.title,i.notes,i.minutes,i.saved?.let { snapshotJson.encodeToString(it) },i.referenceOnly,i.occurrenceDay,i.ownedTaskId,i.icon,i.scheduleDefaults.stored(),i.steps.stepsJson(),i.pendingOccurrence)
     })
     if(BackupPart.TODAY in selected) {
         for(s in incoming.filterIsInstance<BSchedule>()) schedules.write(ScheduleRow(s.id,s.taskId,s.once?.startMillis,s.once?.endMillis,s.enabled,s.role,revision))
         schedules.writeSegments(incoming.filterIsInstance<BSegment>().map { SegmentRow(it.scheduleId,it.value) })
-        for(e in incoming.filterIsInstance<BException>()) schedules.write(ExceptionRow(e.scheduleId,e.originalDay,e.moved?.startMillis,e.moved?.endMillis,revision))
+        for(e in incoming.filterIsInstance<BException>()) schedules.write(ExceptionRow(e.scheduleId,e.originalDay,e.moved?.startMillis,e.moved?.endMillis,revision,e.pendingFrom?.startMillis,e.pendingFrom?.endMillis))
     }
     if(BackupPart.COURSES in selected) {
         backup.clearTerms(); val courses=courseDao()
@@ -43,9 +44,18 @@ internal fun PlannerDatabase.writeReplacement(selected:Set<BackupPart>,outgoing:
     }
     if(ruleRows.isNotEmpty()) schedules.insertRules(ruleRows)
     if(BackupPart.GRAPHS in selected) {
-        val graphs=graphDao(); for(g in incoming.filterIsInstance<BGraph>().sortedBy { it.order }) graphs.putGraph(GraphRow(g.id,g.title))
-        graphs.putNodes(incoming.filterIsInstance<BNode>().map { n -> with(n.node) { GraphNodeRow(n.graphId,id,title,notes,minutes,creationOrder,x,y,link?.storageKey(),n.linkedTaskId,icon) } })
+        val graphs=graphDao(); for(g in incoming.filterIsInstance<BGraph>()) graphs.putGraph(GraphRow(g.id,g.title,g.order.toLong()))
+        graphs.putNodes(incoming.filterIsInstance<BNode>().map { n -> with(n.node) { GraphNodeRow(n.graphId,id,title,notes,minutes,creationOrder,x,y,link?.storageKey(),n.linkedTaskId,icon,steps.stepsJson()) } })
         graphs.putEdges(incoming.filterIsInstance<BEdge>().map { GraphEdgeRow(it.graphId,it.edge.from,it.edge.to) })
+    }
+    val energy = energyDao()
+    for(e in incoming.filterIsInstance<BEffort>()) energy.put(EnergyEffortRow(e.subject.storageKey(),e.level,e.assignmentVersion,e.labelKey,e.subject.taskIdentity()))
+    if(BackupPart.ENERGY in selected) {
+        energy.clearDays(); energy.clearObservations()
+        val settings = incoming.filterIsInstance<BEnergySettings>().singleOrNull()?.value ?: EnergySettings()
+        energy.put(EnergySettingsRow(enabled=settings.enabled,manualCapacityUnits=settings.manualCapacityUnits,showOverload=settings.showOverload))
+        for(d in incoming.filterIsInstance<BEnergyDay>()) energy.put(EnergyDayRow(d.day,d.zoneId,d.value.rating,d.value.excludeFromLearning,d.updatedAtMillis))
+        for(o in incoming.filterIsInstance<BEnergyObservation>()) energy.put(o.row(revision))
     }
     if(BackupPart.COUNTDOWNS in selected) {
         backup.clearCountdowns(); countdownDao().put(incoming.filterIsInstance<BCountdown>().map { with(it.value) { CountdownRow(id,title,targetDay,mode,pinned,position,backgroundId,maskOpacity) } })

@@ -47,6 +47,69 @@ class PlannerMigrationTest {
         try { read(db) } finally { db.close() }
     }
 
+    @Test fun version19GraphListKeepsItsOrderThenReordersWithoutChangingEdgesAcrossRestart() = runBlocking {
+        val name = "graph-order-${UUID.randomUUID()}.db"
+        try {
+            oldDatabase(name, 19) { old ->
+                old.execSQL("INSERT INTO plan_graphs(id,title) VALUES ('z','First'),('a','Second'),('b','Last')")
+                old.execSQL("INSERT INTO graph_nodes(graphId,id,title,notes,minutes,creationOrder,x,y) VALUES ('z','n1','A','',1,0,2,3),('z','n2','B','',1,1,4,5)")
+                old.execSQL("INSERT INTO graph_edges VALUES ('z','n1','n2')")
+            }
+            database(name) { db ->
+                val api = RoomPlannerApi(db); val list = api.observe(PlannerQuery.Graphs).first() as GraphList
+                assertEquals(listOf("b","a","z"), list.graphs.map { it.id })
+                val p = api.preview(listOf(PlannerCommand.SwapGraphs("z","a",list.revision))) as PreviewResult.Ready
+                assertTrue(api.commit(p.proposalId) is CommitResult.Applied)
+                assertTrue(api.preview(listOf(PlannerCommand.SwapGraphs("a","b",list.revision))) is PreviewResult.Rejected)
+            }
+            database(name) { db ->
+                val api = RoomPlannerApi(db)
+                val add = api.preview(listOf(PlannerCommand.GraphCreate("New"), PlannerCommand.GraphPatch("z",listOf(GraphEdit.Rename("Renamed"))))) as PreviewResult.Ready
+                assertTrue(api.commit(add.proposalId) is CommitResult.Applied)
+                assertEquals(listOf("New","Last","Renamed","Second"), (api.observe(PlannerQuery.Graphs).first() as GraphList).graphs.map { it.title })
+                val graph = api.observe(PlannerQuery.Graph("z")).first() as GraphDetail
+                assertEquals(listOf(GraphEdge("n1","n2")), graph.edges)
+                assertEquals(listOf(2f to 3f,4f to 5f), graph.nodes.map { it.x to it.y })
+            }
+        } finally { context.deleteDatabase(name) }
+    }
+
+    @Test fun version18CancellationStaysCancelledAndCompletionHasNoFabricatedEnergyLog() = runBlocking {
+        val name = "workflow-v18-${UUID.randomUUID()}.db"
+        val day = LocalDate.of(2026,9,7).toEpochDay()
+        val key = OccurrenceKey.Schedule("daily",day+1)
+        val instant = (day+3)*86_400_000L+1234
+        try {
+            oldDatabase(name,18) { old ->
+                old.execSQL("INSERT INTO planner_settings(id,revision,restorePolicy,appearance) VALUES (1,12,'PREPEND','{}')")
+                old.execSQL("INSERT INTO frames VALUES ('f','paused',1,'PUSH')")
+                old.execSQL("INSERT INTO tasks(id,title,notes,minutes,owner,frameId) VALUES ('daily','Live','now',11,'FRAME','f')")
+                old.execSQL("INSERT INTO frame_items(frameId,originalPosition,taskId,title,notes,minutes,ownedTaskId) VALUES ('f',0,'daily','Saved','then',10,'daily')")
+                old.execSQL("INSERT INTO plan_graphs VALUES ('g','Plan')")
+                old.execSQL("INSERT INTO graph_nodes(graphId,id,title,notes,minutes,creationOrder,x,y) VALUES ('g','n','Template','',5,0,0,0)")
+                old.execSQL("INSERT INTO agenda_schedules(id,taskId,enabled,version) VALUES ('daily','daily',1,8)")
+                old.execSQL("INSERT INTO agenda_schedule_segments(scheduleId,fromDay,minute,zone,minutes) VALUES ('daily',?,720,'UTC',11)", arrayOf(day))
+                old.execSQL("INSERT INTO agenda_exceptions VALUES ('daily',?,NULL,NULL,9),('daily',?,?,?,10)", arrayOf(day,day+1,instant,instant+1234))
+                old.execSQL("INSERT INTO agenda_completions VALUES (?)", arrayOf(key.storageKey()))
+            }
+            repeat(2) { database(name) { db ->
+                val api = RoomPlannerApi(db)
+                val frame = (api.observe(PlannerQuery.Workspace).first() as Workspace).frames.single()
+                assertEquals("f",frame.id)
+                val item = frame.items.single()
+                assertEquals("Saved",item.title); assertEquals("Live",item.current?.title)
+                assertEquals(emptyList<TaskStep>(),item.current?.steps); assertTrue(item.steps.isEmpty()); assertFalse(item.pendingOccurrence)
+                assertTrue((api.observe(PlannerQuery.Graph("g")).first() as GraphDetail).nodes.single().steps.isEmpty())
+                val cancelled = api.observe(PlannerQuery.Occurrence(OccurrenceKey.Schedule("daily",day),ZoneOffset.UTC)).first() as OccurrenceView
+                assertEquals(12L,cancelled.revision); assertNull(cancelled.occurrence); assertNull(cancelled.pending)
+                val actual = (api.observe(PlannerQuery.Occurrence(key,ZoneOffset.UTC)).first() as OccurrenceView).occurrence!!
+                assertEquals(instant,actual.startMillis); assertEquals(instant+1234,actual.endMillis); assertTrue(actual.completed)
+                val energy = api.observe(PlannerQuery.EventEnergy(key.energySubject())).first() as EventEnergyView
+                assertEquals(EnergySettings(),energy.settings); assertNull(energy.manual); assertNull(energy.activeObservation)
+            } }
+        } finally { context.deleteDatabase(name) }
+    }
+
     @Test fun version17DailySegmentsMovedKeysAndHistoricalDefaultsSurviveMigrationAndReopen() = runBlocking {
         val name = "series-v17-${UUID.randomUUID()}.db"
         val day = LocalDate.of(2026, 9, 7).toEpochDay()

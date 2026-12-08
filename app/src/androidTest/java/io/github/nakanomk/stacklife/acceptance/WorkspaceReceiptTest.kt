@@ -128,6 +128,27 @@ class WorkspaceReceiptTest {
         assertEquals(Owner.DONE, (store.api.observe(PlannerQuery.Source(GraphLink.Task(b))).first() as SourceView).source!!.owner)
     }
 
+    @Test fun explicitReopenOutlivesUndoHonoursOriginalOwnerAndClearsDisabledOnceMark() = runBlocking {
+        val steps = listOf(TaskStep("first","First",true),TaskStep("second","Next"))
+        val once = SchedulePattern.Once(ExactInterval(1_790_000_000_000L,1_790_000_060_000L))
+        store.apply(TaskAdd(TaskInput("A")),TaskAdd(TaskInput("Middle",ref="t",steps=steps)),SetSchedule("@t",once,enabled=false),TaskAdd(TaskInput("B")))
+        val initial = store.state(); val task = initial.queue[1]
+        val receipt = issue(TaskFinish(task.id)); store.reopen()
+        assertTrue(undo(receipt) is CommitResult.Rejected)
+        store.apply(TaskReopen(task.id,store.state().revision)); assertEquals(initial.queue,store.state().queue)
+        store.apply(SetSchedule(task.id,once))
+        suspend fun occurrence() = (store.api.observe(PlannerQuery.Occurrence(OccurrenceKey.Schedule(task.id),ZoneId.of("UTC"))).first() as OccurrenceView).occurrence!!
+        assertFalse(occurrence().completed)
+        store.apply(FramePush("saved",listOf(task.id))); val frame = store.state().frames.single()
+        store.apply(TaskFinish(task.id)); assertTrue(occurrence().completed)
+        store.apply(TaskReopen(task.id,store.state().revision)); assertEquals(frame,store.state().frames.single()); assertFalse(occurrence().completed)
+        store.apply(TaskFinish(task.id),DeleteFrameHistory(listOf(frame.id))); store.reopen()
+        store.apply(TaskReopen(task.id,store.state().revision)); val reopened = store.state()
+        assertTrue(reopened.frames.isEmpty()); assertEquals(listOf("A","B","Middle"),reopened.queue.map { it.title }); assertEquals(steps,reopened.queue.last().steps)
+        assertFalse(occurrence().completed); store.apply(TaskRemove(task.id))
+        assertTrue(store.api.preview(listOf(TaskReopen(task.id,store.state().revision))) is PreviewResult.Rejected)
+    }
+
     @Test fun batchHistoryUndoRollsBackEveryFrameOnStorageFailureAndExpiresWithoutReplay() = runBlocking {
         store.apply(FrameCreate("one", listOf(TaskInput("a", ref="a"))), TaskFinish("@a"), FrameCreate("two", listOf(TaskInput("b", ref="b"))), TaskFinish("@b"))
         val before = store.state(); var clock = 1_000L

@@ -58,7 +58,7 @@ internal class ArchiveFixture(d: BackupDeviceTest.Device) {
 
 @RunWith(AndroidJUnit4::class)
 class FullBackupIntegrationTest {
-    @Test fun v1DailyArchiveRestoresOriginalKeysAndReexportsV2DefaultsHistoryAndWidgetKinds() = runBlocking {
+    @Test fun v1DailyArchiveRestoresOriginalKeysAndReexportsV3DefaultsHistoryAndWidgetKinds() = runBlocking {
         val day = LocalDate.of(2026, 9, 7).toEpochDay()
         val key = OccurrenceKey.Schedule("b", day + 1)
         val moved = (day + 7) * 86_400_000L + 36_000_000L
@@ -101,12 +101,12 @@ class FullBackupIntegrationTest {
             val defaults = TaskScheduleDefaults(RepeatRule(RepeatUnit.WEEKLY, 2, 9, end = RepeatEnd.Count(4)),
                 listOf(ReminderRule("brief", ReminderWhen.BeforeStart(300_000))))
             migrated.apply(PlannerCommand.TaskEdit(q.id, scheduleDefaults = defaults))
-            val templates = oldTemplates + WidgetTemplate(WidgetKind.TIMELINE, null, null, null)
+            val templates = oldTemplates + listOf(WidgetTemplate(WidgetKind.TIMELINE, null, null, null), WidgetTemplate(WidgetKind.TIP, null, null, null))
             BackupWidgetTemplates.restore(first.app, templates, BackupWidgetTemplates.existing(first.app), "v2-template-test")
             val current = migrated.pack(parts)
             val members = linkedMapOf<String, ByteArrayOutputStream>()
             val manifest = ArchiveCodec.read(FullBackupLayout, current.inputStream(), { name -> ByteArrayOutputStream().also { members[name] = it } })
-            assertEquals(2, manifest.version)
+            assertEquals(3, manifest.version)
             val frame = members.getValue("records/stack.jsonl").toString("UTF-8").lineSequence().filter(String::isNotBlank)
                 .map { Json.parseToJsonElement(it).jsonObject }.single { it["type"] == JsonPrimitive("frameItem") }
             val saved = frame.getValue("saved").jsonObject
@@ -124,7 +124,7 @@ class FullBackupIntegrationTest {
         } }
     }
 
-    @Test fun invalidV2RepeatRuleIsRejectedBeforeSelectionOrConfirmation() = runBlocking {
+    @Test fun invalidRepeatRuleIsRejectedBeforeSelectionOrConfirmation() = runBlocking {
         BackupDeviceTest.Device().use { d ->
             val f = ArchiveFixture(d)
             f.apply(PlannerCommand.TaskAdd(TaskInput("Only this fixture", scheduleDefaults =
@@ -167,7 +167,7 @@ class FullBackupIntegrationTest {
             a.chat.append(oldThread.conversationId, HistoryRole.ASSISTANT, "fixture reply")
             val original = a.workspace(); val data = a.pack(); val wire = linkedMapOf<String, ByteArrayOutputStream>()
             val manifest = ArchiveCodec.read(FullBackupLayout, data.inputStream(), { name -> ByteArrayOutputStream().also { wire[name] = it } })
-            assertEquals(2, manifest.version)
+            assertEquals(3, manifest.version)
             assertEquals(BackupPart.byWire.keys, manifest.counts.keys)
             assertEquals(listOf("connection.json"), wire.filterValues { it.toString("UTF-8").contains(secret) }.keys.toList())
             assertFalse(a.pack(setOf(BackupPart.CONNECTION), key = false).toString(Charsets.ISO_8859_1).contains(secret))

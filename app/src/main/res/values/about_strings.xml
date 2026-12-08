@@ -35,7 +35,7 @@
     <string name="about_help_countdowns">Keep track of a date</string>
     <string name="about_help_countdowns_body">Choose a calendar date to count days until or since it. Countdowns do not reserve time or send reminders.\n\nTo remove a tab without losing its data, hide it in Settings → Layout. Open the hidden page from Feature shortcuts.</string>
     <string name="about_help_assistant">Review assistant changes</string>
-    <string name="about_help_assistant_body">StackLife works without a model. To chat, set up a service and key in Settings. Send contacts that service; sharing other pages or notes requires permission.\n\nReview the proposed changes before applying them. A proposal alone does not change your schedule.</string>
+    <string name="about_help_assistant_body">StackLife works without a model. After you configure a service, only Send contacts it. By default the assistant can query all planner areas, including notes, steps and energy summaries. Use Adjust data scope before sending to narrow or turn off access.\n\nReview the proposed changes before applying them. A proposal alone does not change your schedule.</string>
     <string name="about_frames">Foreground frame measurement</string>
     <string name="about_frames_intro">Start, scroll or use another StackLife page, then return here and stop. Leaving the foreground ends capture. Starting again replaces the previous report. Only timings for the main window are measured, not screen contents or display FPS.</string>
     <string name="about_no_capture">No capture in this process yet.</string>

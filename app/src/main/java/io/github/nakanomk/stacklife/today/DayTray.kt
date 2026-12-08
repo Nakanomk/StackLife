@@ -56,7 +56,8 @@ import io.github.nakanomk.stacklife.workspace.symbolResource
 import io.github.nakanomk.stacklife.markdown.markdownSummary
 import io.github.nakanomk.stacklife.planner.DayPlan
 import io.github.nakanomk.stacklife.planner.PlannerCommand
-import io.github.nakanomk.stacklife.planner.QueueTask
+import io.github.nakanomk.stacklife.planner.Owner
+import io.github.nakanomk.stacklife.i18n.uiText
 import io.github.nakanomk.stacklife.taskFabMargin
 import io.github.nakanomk.stacklife.taskFabSize
 import io.github.nakanomk.stacklife.transitions.routeOrigin
@@ -64,13 +65,20 @@ import kotlinx.coroutines.awaitCancellation
 
 @Composable
 internal fun DayWithTray(
-    plan: DayPlan, drag: AxisDrag?, enabled: Boolean, onEdit: (String) -> Unit, onAdd: () -> Unit,
+    plan: DayPlan, drag: AxisDrag?, enabled: Boolean, onEdit: (TrayEntry) -> Unit, onAdd: () -> Unit,
     top: Dp, clearance: Dp, expanded: Boolean, toggle: () -> Unit, hideForEnd: Boolean, schedule: ((PlannerCommand) -> Unit)? = null,
     content: @Composable (spine: Dp, eventListPadding: Dp) -> Unit,
 ) {
     val appearance = LocalAppearance.current
     val floating = appearance.floatingDayTray
-    val target = if (expanded) 1f else 0f
+    val open = expanded || drag?.temporarilyOpen == true
+    val target = if (open) 1f else 0f
+    val tasks = remember(plan.tray, plan.pendingOccurrences) {
+        buildList<TrayEntry> {
+            plan.tray.forEach { add(TrayEntry.Task(it)) }
+            plan.pendingOccurrences.forEach { if (!it.completed) add(TrayEntry.Occurrence(it)) }
+        }
+    }
     val progress = if (LocalMotionEnabled.current) animateFloatAsState(target,
         MaterialTheme.motionScheme.defaultSpatialSpec(), label = "queue container").value.coerceIn(0f, 1f) else target
     var lastTarget by remember(drag) { mutableStateOf(hideForEnd) }
@@ -80,17 +88,22 @@ internal fun DayWithTray(
     val exit = if (LocalMotionEnabled.current) animateFloatAsState(endTarget,
         MaterialTheme.motionScheme.defaultSpatialSpec(), label = "day-end controls").value.coerceIn(0f, 1f) else endTarget
     val density = LocalDensity.current
+    SideEffect {
+        drag?.trayAvailable = open && progress == 1f && !hide && exit == 0f
+        drag?.collapsedTarget = !open && progress == 0f && !hide && exit == 0f
+        drag?.cornerRadius = if (floating) with(density) { lerp(taskFabSize / 2, 16.dp, progress).toPx() } else 0f
+    }
     val type = MaterialTheme.typography
     val header = with(density) { (type.titleMedium.lineHeight.toDp() + 8.dp).coerceAtLeast(48.dp) } + if (floating) 0.dp else 8.dp
     val spacing = if (appearance.compact) 2.dp else 4.dp
-    val body = remember(plan.tray, appearance.showNotes, spacing, density, type) {
-        val count = minOf(4, plan.tray.size)
+    val body = remember(tasks, appearance.showNotes, spacing, density, type) {
+        val count = minOf(4, tasks.size)
         if (count == 0) 48.dp else with(density) {
             val line = type.bodyLarge.lineHeight.toDp() + type.labelMedium.lineHeight.toDp() + 8.dp
             val note = type.bodySmall.lineHeight.toDp()
             var height = spacing * (count - 1)
             for (i in 0 until count) {
-                val showNote = appearance.showNotes && plan.tray[i].notes.isNotBlank()
+                val showNote = appearance.showNotes && tasks[i].notes.isNotBlank()
                 height += (line + if (showNote) note else 0.dp).coerceAtLeast(48.dp)
             }
             height
@@ -99,7 +112,7 @@ internal fun DayWithTray(
     val lifted = drag?.trayPickup
     var host by remember { mutableStateOf<LayoutCoordinates?>(null) }
     BoxWithConstraints(Modifier.fillMaxSize().onPlaced { host = it }) {
-        val spine = daySpine()
+        val spine = daySpine() + if (drag == null) 0.dp else 6.dp
         val wide = maxWidth >= 480.dp && maxWidth > maxHeight
         val usable = (maxHeight - top - clearance).coerceAtLeast(0.dp)
         val oneRow = wide && usable < taskFabSize * 2 + 12.dp
@@ -127,7 +140,7 @@ internal fun DayWithTray(
         // Only the floating controls change: the axis and its clearance remain exactly as placed.
         val targetHeight = if (lifted == null) openHeight else {
             val minimum = (if (inlineToggle) 0.dp else header) +
-                (if (plan.tray.size > 1 || inlineToggle) 48.dp else 0.dp)
+                (if (tasks.size > 1 || inlineToggle) 48.dp else 0.dp)
             (openHeight - with(density) { lifted.bounds.height.toDp() } - spacing).coerceIn(minOf(minimum, openHeight), openHeight)
         }
         val shownHeight = if (drag != null && LocalMotionEnabled.current) animateDpAsState(targetHeight,
@@ -159,7 +172,7 @@ internal fun DayWithTray(
                     TaskAddButton(onAdd, Modifier.fillMaxSize().onGloballyPositioned { drag?.addBounds = it.boundsInRoot() })
                 }
                 EndOverlay(Modifier.align(Alignment.BottomEnd).padding(end = end, bottom = bottom).size(width, height), exit, end) {
-                    QueueTray(plan, drag, expanded, toggle, enabled, onEdit, schedule, progress, floating, axisSource != null, header, openWidth, inlineToggle,
+                    QueueTray(plan, tasks, drag, open, toggle, enabled, onEdit, schedule, progress, floating, axisSource != null, header, openWidth, inlineToggle,
                         Modifier.fillMaxSize().onGloballyPositioned { drag?.trayBounds = it.boundsInRoot() }.testTag("day-tray-container"))
                 }
             }
@@ -200,8 +213,8 @@ private fun EndOverlay(modifier: Modifier, fraction: Float, margin: Dp, content:
 
 @Composable
 private fun QueueTray(
-    plan: DayPlan, drag: AxisDrag?, expanded: Boolean, toggle: () -> Unit, enabled: Boolean,
-    onEdit: (String) -> Unit, schedule: ((PlannerCommand) -> Unit)?, progress: Float,
+    plan: DayPlan, tasks: List<TrayEntry>, drag: AxisDrag?, expanded: Boolean, toggle: () -> Unit, enabled: Boolean,
+    onEdit: (TrayEntry) -> Unit, schedule: ((PlannerCommand) -> Unit)?, progress: Float,
     floating: Boolean, glass: Boolean, header: Dp, openWidth: Dp, inlineToggle: Boolean, modifier: Modifier,
 ) {
     val appearance = LocalAppearance.current
@@ -210,7 +223,6 @@ private fun QueueTray(
     val shape = remember(radius) { RoundedCornerShape(radius) }
     val listState = rememberLazyListState()
     val rows = if (drag == null || schedule == null) null else remember { mutableMapOf<String, LayoutCoordinates>() }
-    val tasks = plan.tray
     val liftedId = drag?.trayPickup?.task?.id
     val shownTasks = remember(tasks, liftedId) { if (liftedId == null) tasks else tasks.filterNot { it.id == liftedId } }
     val motion = LocalMotionEnabled.current
@@ -225,7 +237,7 @@ private fun QueueTray(
             if (progress > 0f) {
                 LazyColumn(Modifier.fillMaxSize().wrapContentWidth(Alignment.End, unbounded = true).width(openWidth)
                     .plannerBackdrop(edgeSource).testTag("day-tray").scrollBoundaryHaptics(listState)
-                    .then(if (drag != null && schedule != null && rows != null) Modifier.trayDrag(drag, plan, enabled && expanded, listState, rows, schedule) else Modifier), state = listState,
+                    .then(if (drag != null && schedule != null && rows != null) Modifier.trayDrag(drag, plan, tasks, enabled && expanded, listState, rows, schedule) else Modifier), state = listState,
                     contentPadding = PaddingValues(start = 8.dp, end = if (inlineToggle) taskFabSize else 8.dp,
                         top = if (inlineToggle) 0.dp else header, bottom = if (inlineToggle) 0.dp else 6.dp),
                     verticalArrangement = Arrangement.spacedBy(if (appearance.compact) 2.dp else 4.dp)) {
@@ -241,7 +253,7 @@ private fun QueueTray(
                         TrayTaskRow(task, draggable = rows != null, modifier = placement.fillMaxWidth()
                             .then(registration).testTag("tray:${task.id}")
                             .routeOrigin("slot:${task.id}", MaterialTheme.shapes.medium).clip(MaterialTheme.shapes.medium)
-                            .clickable(enabled && expanded, onClickLabel = stringResource(R.string.today_schedule), role = Role.Button) { onEdit(task.id) })
+                            .clickable(enabled && expanded, onClickLabel = stringResource(R.string.today_schedule), role = Role.Button) { onEdit(task) })
                     }
                 }
             }
@@ -286,7 +298,7 @@ private fun QueueTray(
 
 /** Same content on the placed row and above the axis; only the placed row owns actions and semantics. */
 @Composable
-private fun TrayTaskRow(task: QueueTask, draggable: Boolean, modifier: Modifier) {
+private fun TrayTaskRow(task: TrayEntry, draggable: Boolean, modifier: Modifier) {
     val appearance = LocalAppearance.current
     Row(modifier.heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -295,7 +307,12 @@ private fun TrayTaskRow(task: QueueTask, draggable: Boolean, modifier: Modifier)
             if (appearance.showNotes && task.notes.isNotBlank()) Text(remember(task.notes) { markdownSummary(task.notes) }, style = MaterialTheme.typography.bodyMedium,
                 maxLines = 2, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
             val action = stringResource(if (draggable) R.string.today_hold_to_drag else R.string.today_tap_to_schedule)
-            Text(if (appearance.showDuration) stringResource(R.string.today_tray_duration, task.minutes, action) else action,
+            val description = if (task is TrayEntry.Occurrence) {
+                val origin = java.time.LocalDate.ofEpochDay(requireNotNull(task.key.originalDay))
+                val owner = if (task.pending.owner == Owner.FRAME) uiText("In frame · ", "栈内 · ") else ""
+                "$owner${uiText("This occurrence", "本次")} · $origin · ${elapsedLabel(task.duration)} · $action"
+            } else if (appearance.showDuration) stringResource(R.string.today_tray_duration, task.minutes, action) else action
+            Text(description,
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Icon(painterResource(symbolResource(task.icon)), null, tint = MaterialTheme.colorScheme.onSurfaceVariant)

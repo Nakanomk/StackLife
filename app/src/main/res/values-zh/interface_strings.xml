@@ -2,7 +2,6 @@
     <string name="ui_add_task">新增任务</string>
     <string name="ui_bottom_nav">贴底导航</string>
     <string name="ui_edit_task">编辑任务</string>
-    <string name="ui_task_not_queued">这项任务已不在队列中。</string>
     <string name="ui_task_not_in_frame">这项任务已不在此栈帧中。</string>
     <string name="ui_read_failed">无法读取设备上的日程。数据未被清除。</string>
     <string name="ui_settings">设置</string>
@@ -54,6 +53,7 @@
     <string name="ui_glass_surfaces">页眉、圆形操作与课程块使用玻璃；关闭后保持相同布局。</string>
     <string name="ui_motion_accessibility">动态与辅助功能</string>
     <string name="ui_reduce_motion">减弱动效</string>
+    <string name="ui_page_swipe_back">页内侧滑返回</string>
     <string name="ui_reduce_transparency">减少透明度</string>
     <string name="ui_increase_contrast">增强对比</string>
     <string name="ui_system_haptics">随系统触感</string>
@@ -71,7 +71,6 @@
     <string name="ui_glass_capsule">折射胶囊</string>
     <string name="ui_goal_reason">为目标〈%1$s〉生成</string>
     <string name="ui_frame_saved">已存为栈帧，可在工作台查看。</string>
-    <string name="ui_queue_appended">已按此顺序加入队尾。</string>
     <string name="ui_done">完成</string>
     <string name="ui_graph_read_failed">未能读取流程图</string>
     <string name="ui_graph_missing">流程图不存在</string>
@@ -84,7 +83,6 @@
     <string name="ui_frame_reason_only">栈帧原因（仅存为栈帧时使用）</string>
     <string name="ui_data_changed">数据已更新，请重新核对顺序。</string>
     <string name="ui_preview_again">重新预览</string>
-    <string name="ui_add_to_queue">加入队列</string>
     <string name="ui_save_as_frame">存为栈帧</string>
     <string name="ui_saving">正在保存…</string>
     <string name="ui_topological_order">生成拓扑排序</string>
@@ -119,7 +117,6 @@
     <string name="ui_dependency_order">先做「%1$s」，再做「%2$s」</string>
     <string name="ui_save_node">保存节点</string>
     <string name="ui_node_title">节点标题</string>
-    <string name="ui_optional_notes">笔记（选填）</string>
     <string name="ui_move_named">移动「%1$s」</string>
     <string name="ui_save_position">保存位置</string>
     <string name="ui_position_x">横坐标（dp）</string>
@@ -145,7 +142,6 @@
     <string name="markdown_copy_code">复制代码</string>
     <string name="markdown_link_unavailable">无法打开此链接。只支持网页和邮件链接。</string>
     <string name="markdown_read_error">无法排版，显示原文：</string>
-    <string name="ui_empty_notes">尚未填写笔记</string>
     <string name="ui_appearance">外观</string>
     <string name="ui_assistant">日程助理</string>
     <string name="ui_model_connection">模型服务配置</string>
@@ -175,7 +171,6 @@
     <string name="ui_no_frames_hint">中断时可以先把队列存到这里，再补充原因。也可以直接新建一份稍后再做的清单。</string>
     <string name="ui_recent_frames">可恢复 · 最近保存优先</string>
     <string name="ui_emptied_frames">历史 · 已取空</string>
-    <string name="ui_frame_summary">%1$s · 原有 %2$s 项 · 剩余 %3$s 项</string>
     <string name="card_frame_saved_at">保存于 %1$s</string>
     <string name="card_frame_original_count">原有 %1$d 项</string>
     <string name="card_frame_remaining_count">剩余 %1$d 项</string>
@@ -198,7 +193,6 @@
     <string name="ui_empty_frame_hint">这份栈帧已取空。下方保留保存时的内容。</string>
     <string name="ui_frame_tasks">帧内任务</string>
     <string name="ui_frame_history_hint">可编辑或删除仍归本帧的任务；保存时的清单仍会保留。</string>
-    <string name="ui_saved_slot">保存时的预约：%1$s 至 %2$s</string>
     <string name="ui_prepend_detail">插入队首：按帧内原顺序恢复，当前队列排在其后。</string>
     <string name="ui_append_detail">追加队尾：按帧内原顺序恢复，接在当前队列之后。</string>
     <string name="ui_swap_selected">整帧切换仅用于全部恢复。本次所选任务按原序插入队首，不另存当前队列。</string>

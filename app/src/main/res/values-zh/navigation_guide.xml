@@ -13,5 +13,4 @@
     <string name="guide_finish_with_examples">添加示例并完成</string>
     <string name="guide_later">稍后</string>
     <string name="guide_next">下一步</string>
-    <string name="guide_countdown_hint">倒数日按日历天数计算，不创建待办或提醒。</string>
 </resources>

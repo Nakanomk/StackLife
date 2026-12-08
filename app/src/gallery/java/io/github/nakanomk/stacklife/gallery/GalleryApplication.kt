@@ -50,9 +50,11 @@ class GalleryApplication : Application() {
         val start = LocalDate.now(zone).atTime(15, 0).atZone(zone).toInstant().toEpochMilli()
         try {
             val commands = buildList {
-                for (n in 1..4) add(PlannerCommand.TaskAdd(sampleTask(n).copy(ref = "sample$n")))
+                val steps = listOf(TaskStep("outline", uiText("Write an outline", "列出提纲"), true),
+                    TaskStep("draft", uiText("Draft the main text", "起草正文")), TaskStep("review", uiText("Read it through", "通读检查")))
+                for (n in 1..4) add(PlannerCommand.TaskAdd(sampleTask(n).copy(ref = "sample$n", steps = if (n == 1) steps else emptyList())))
                 add(PlannerCommand.SetSchedule("@sample4", SchedulePattern.Once(ExactInterval(start, start + 1_200_000L))))
-                add(PlannerCommand.FrameCreate(uiText("Gallery frame", "示例栈帧"), listOf(sampleTask(5), sampleTask(6))))
+                add(PlannerCommand.FrameCreate(uiText("Gallery frame", "示例栈帧"), listOf(sampleTask(5).copy(steps = steps), sampleTask(6))))
                 add(PlannerCommand.CourseImport(draft))
             }
             val preview = planner.preview(commands)

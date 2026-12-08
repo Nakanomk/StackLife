@@ -37,6 +37,18 @@ class AppearanceTest {
         return ui.onNode(node).performScrollTo().assertIsDisplayed()
     }
 
+    @Test fun discardingMotionChangesRestoresSwipeChoiceAndReducedMotionPausesIt() {
+        show(); editor("材质与动态")
+        field("页内侧滑返回").assertIsOff().performClick()
+        ui.waitUntil(7_000) { runBlocking { preferences().appearance.fullScreenSwipeBack } }
+        field("减弱动效").performClick()
+        field("页内侧滑返回").assertIsOn().assertIsNotEnabled()
+        ui.onNodeWithText("放弃修改").performClick()
+        visible(hasText("材质与动态") and hasClickAction()).performClick()
+        field("页内侧滑返回").assertIsOff().assertIsEnabled()
+        assertFalse(runBlocking { preferences().appearance.fullScreenSwipeBack })
+    }
+
     @Test fun discardRestoresImmediateMaterialEditsAndReducedTransparencyAlwaysWins() {
         runBlocking { store.apply(PlannerCommand.SetRestorePolicy(RestorePolicy.SWAP)) }
         show(); editor("材质与动态")

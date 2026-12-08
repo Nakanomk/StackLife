@@ -5,7 +5,10 @@ import io.github.nakanomk.stacklife.assistant.ChatAttachment
 /** A category declares write authority, not merely a group of similarly named ZIP entries. */
 internal enum class BackupPart(val wire: String) {
     APPEARANCE("appearance"), TODAY("today"), QUEUE("queue"), STACK("stack"), GRAPHS("graphs"), COURSES("courses"),
-    COUNTDOWNS("countdowns"), HISTORY("history"), PREFERENCES("preferences"), CONNECTION("connection");
+    COUNTDOWNS("countdowns"), HISTORY("history"), PREFERENCES("preferences"), CONNECTION("connection"), ENERGY("energy");
+
+    val recordLimit get() = when (this) { CONNECTION -> 1; ENERGY -> 65_536; else -> 8192 }
+    val byteLimit get() = (if (this == ENERGY) 32L else 8L) * 1024 * 1024
 
     companion object { val byWire = entries.associateBy(BackupPart::wire) }
 }

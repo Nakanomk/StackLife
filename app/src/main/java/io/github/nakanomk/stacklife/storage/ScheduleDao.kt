@@ -7,6 +7,12 @@ internal data class AgendaHeader(@Embedded val root: ScheduleRow, val title: Str
 private const val HEAD = "SELECT s.*,t.title,t.notes,t.owner,t.icon FROM agenda_schedules s LEFT JOIN tasks t ON t.id=s.taskId "
 private const val WINDOW = "startMillis < :until AND (endMillis > :from OR startMillis=endMillis AND startMillis=:from)"
 
+internal data class PendingRow(@Embedded val exception: ExceptionRow, val title: String, val notes: String, val owner: Owner,
+    val icon: TaskIcon, val rootVersion: Long)
+private const val PENDING_ROWS = """SELECT e.*,t.title,t.notes,t.owner,t.icon,s.version AS rootVersion FROM agenda_exceptions e
+    JOIN agenda_schedules s ON s.id=e.scheduleId JOIN tasks t ON t.id=s.taskId
+    WHERE e.pendingStartMillis IS NOT NULL AND s.enabled AND s.startMillis IS NULL AND t.owner IN ('QUEUE','FRAME') """
+
 @Dao
 internal interface ScheduleDao {
     @Query(HEAD + "WHERE s.id=:id") fun header(id: String): AgendaHeader?
@@ -15,6 +21,8 @@ internal interface ScheduleDao {
     @Query(HEAD + "WHERE s.enabled AND s.startMillis IS NULL AND (t.owner IN ('FRAME','QUEUE') OR s.role IS NOT NULL)") fun series(): List<AgendaHeader>
     @Query("SELECT * FROM agenda_schedule_segments WHERE scheduleId IN (:ids) ORDER BY scheduleId,fromDay") fun segments(ids: List<String>): List<SegmentRow>
     @Query("SELECT * FROM agenda_exceptions WHERE scheduleId=:id AND originalDay=:day") fun exception(id: String, day: Long): ExceptionRow?
+    @Query(PENDING_ROWS + "ORDER BY e.originalDay,e.scheduleId") fun pendingRows(): List<PendingRow>
+    @Query(PENDING_ROWS + "AND e.scheduleId=:id AND e.originalDay=:day") fun pending(id: String, day: Long): PendingRow?
     @Query("SELECT * FROM agenda_exceptions WHERE scheduleId IN (:ids) AND originalDay BETWEEN :first AND :last")
     fun originals(ids: List<String>, first: Long, last: Long): List<ExceptionRow>
     @Query("SELECT * FROM agenda_exceptions WHERE " + WINDOW) fun moved(from: Long, until: Long): List<ExceptionRow>

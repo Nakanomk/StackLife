@@ -20,10 +20,13 @@ import io.github.nakanomk.stacklife.appearance.PlannerAlertDialog
 @Composable
 internal fun <T> Choice(title: String, options: List<T>, selected: T, label: @Composable (T) -> String,
     modifier: Modifier = Modifier, leadingIcon: Int? = null, help: String? = null, enabled: Boolean = true,
-    optionIcon: ((T) -> Int)? = null, change: (T) -> Unit) {
+    optionIcon: ((T) -> Int)? = null, chooserHelp: String? = null, selectedLabel: String? = null, change: (T) -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
-    PreferenceRow(title, label(selected), modifier, enabled = enabled, leadingIcon = leadingIcon, help = help) { open = true }
-    if (open && enabled) PlannerAlertDialog(onDismissRequest = { open = false }, title = { Text(title) }, text = {
+    PreferenceRow(title, selectedLabel ?: label(selected), modifier, enabled = enabled, leadingIcon = leadingIcon, help = help,
+        fitBothLabels = selectedLabel != null) { open = true }
+    if (open && enabled) PlannerAlertDialog(onDismissRequest = backAfterSettingHelp { open = false }, title = {
+        if (chooserHelp == null) Text(title) else SettingHeading(title, chooserHelp, MaterialTheme.typography.titleLarge)
+    }, text = {
         Column(Modifier.selectableGroup().verticalScroll(rememberScrollState())) {
             for (option in options) Row(Modifier.fillMaxWidth()
                 .selectable(option == selected, role = Role.RadioButton) { open = false; change(option) }

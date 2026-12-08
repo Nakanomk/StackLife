@@ -18,6 +18,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Assume.*
@@ -158,6 +159,37 @@ class ReminderDeliveryTest {
         assertFalse(store.state().queue.any { it.id == (b.key as OccurrenceKey.Schedule).scheduleId })
         assertTrue(store.state().queue.any { it.id == (a.key as OccurrenceKey.Schedule).scheduleId })
         assertNotNull(alarmToken())
+    }
+
+    @Test fun deliveredSeriesActionCannotCompleteAHeldOrRescheduledOriginalKey() = runBlocking {
+        val reminders = scheduler(); assumeTrue(reminders.canPost())
+        val zone = ZoneId.systemDefault(); val day = LocalDate.now(zone).plusDays(3)
+        val start = day.atTime(12,0).atZone(zone).toInstant().toEpochMilli()
+        now = start - 30*60_000L
+        val setup = store.proposal(TaskAdd(TaskInput(title,ref="t")),SetSchedule("@t",SchedulePattern.Series(listOf(SeriesSegment(day.toEpochDay(),720,zone.id,20)))))
+        assertTrue(store.api.commit(setup.proposalId) is CommitResult.Applied)
+        val key = OccurrenceKey.Schedule(setup.refs.getValue("t"),day.toEpochDay())
+        val subject = ReminderSubject.Occurrence(key); val policy = ReminderPolicy(false,listOf(before("only",5)))
+        store.apply(SetReminders(subject,policy),SetEnergySettings(EnergySettings(enabled=true),store.state().revision))
+        suspend fun lookup() = store.api.observe(PlannerQuery.Occurrence(key,zone)).first() as OccurrenceView
+        suspend fun fact() = (store.api.observe(PlannerQuery.EventEnergy(key.energySubject())).first() as EventEnergyView).activeObservation
+        val old = store.db.nextReminderGroup(now,zone).single().stamp(); assertEquals(key,old.key)
+        reminders.refresh(); now = old.triggerMillis; reminders.receive(Intent(ALARM_ACTION))
+        eventually { visible().size == 1 }
+        store.apply(ReturnScheduledTaskToTray(key,store.state().revision)); reminders.refresh(); eventually { visible().isEmpty() }
+        assertNotEquals(key,store.db.nextReminderGroup(now,zone).single().occurrence.key)
+        assertEquals(policy,(store.api.observe(PlannerQuery.Reminders(subject)).first() as ReminderView).policy)
+        val revision = store.state().revision; reminders.receive(Intent(COMPLETE_ACTION,old.actionUri()))
+        assertEquals(revision,store.state().revision); assertFalse(lookup().pending!!.completed); assertNull(fact())
+        val newStart = start + 60*60_000L
+        store.apply(SetOccurrenceOverride(key,EditScope.THIS,OccurrenceEdit.MoveThis(ExactInterval(newStart,newStart+1_200_000))))
+        val fresh = store.db.nextReminderGroup(now,zone).single().stamp(); assertEquals(key,fresh.key); assertTrue(fresh.version > old.version)
+        assertEquals(newStart - 5*60_000L,fresh.triggerMillis); reminders.refresh()
+        reminders.receive(Intent(COMPLETE_ACTION,old.actionUri())); assertFalse(lookup().occurrence!!.completed)
+        now = fresh.triggerMillis; reminders.receive(Intent(ALARM_ACTION)); eventually { visible().size == 1 }
+        reminders.receive(Intent(COMPLETE_ACTION,fresh.actionUri())); eventually { visible().isEmpty() }
+        assertTrue(lookup().occurrence!!.completed); assertNotNull(fact()); assertEquals(key.scheduleId,store.state().queue.single().id)
+        val doneRevision = store.state().revision; reminders.receive(Intent(COMPLETE_ACTION,fresh.actionUri())); assertEquals(doneRevision,store.state().revision)
     }
 
     @Test fun exactReplacementWakesManifestReceiverWhichRejectsAStaleAlarm() = runBlocking {

@@ -11,17 +11,18 @@ import kotlinx.serialization.Serializable
 @Serializable internal sealed interface BackupRecord
 @Serializable @SerialName("task") internal data class BTask(val id:String, val title:String, val notes:String, val minutes:Int,
     val owner:Owner, val frameId:String?, val position:Int?, val completedFromFrame:String?, val completedFromPosition:Int?, val icon:TaskIcon,
-    val scheduleDefaults:TaskScheduleDefaults = neutralDefaults):BackupRecord {
-    fun row() = TaskRow(id,title,notes,minutes,owner,frameId,position,completedFromFrame,completedFromPosition,icon,scheduleDefaults.stored())
+    val scheduleDefaults:TaskScheduleDefaults = neutralDefaults, val steps:List<TaskStep> = emptyList()):BackupRecord {
+    fun row() = TaskRow(id,title,notes,minutes,owner,frameId,position,completedFromFrame,completedFromPosition,icon,scheduleDefaults.stored(),steps.stepsJson())
     fun removed() = copy(owner=Owner.REMOVED,frameId=null,position=null,completedFromFrame=null,completedFromPosition=null)
 }
 @Serializable @SerialName("frame") internal data class BFrame(val id:String,val reason:String,val savedAt:Long,val source:FrameSource,val order:Int):BackupRecord
 @Serializable @SerialName("frameItem") internal data class BItem(val frameId:String,val position:Int,val taskId:String,val title:String,val notes:String,
-    val minutes:Int,val saved:SavedSchedule?,val referenceOnly:Boolean,val occurrenceDay:Long?,val ownedTaskId:String?,val icon:TaskIcon,val scheduleDefaults:TaskScheduleDefaults = neutralDefaults):BackupRecord
+    val minutes:Int,val saved:SavedSchedule?,val referenceOnly:Boolean,val occurrenceDay:Long?,val ownedTaskId:String?,val icon:TaskIcon,val scheduleDefaults:TaskScheduleDefaults = neutralDefaults,
+    val steps:List<TaskStep> = emptyList(),val pendingOccurrence:Boolean = false):BackupRecord
 @Serializable @SerialName("schedule") internal data class BSchedule(val id:String,val taskId:String?,val once:ExactInterval?,val enabled:Boolean,
     val role:RoutineKind?,val sourceOwner:Owner?):BackupRecord
 @Serializable @SerialName("segment") internal data class BSegment(val scheduleId:String,val value:SeriesSegment):BackupRecord
-@Serializable @SerialName("exception") internal data class BException(val scheduleId:String,val originalDay:Long,val moved:ExactInterval?):BackupRecord
+@Serializable @SerialName("exception") internal data class BException(val scheduleId:String,val originalDay:Long,val moved:ExactInterval?,val pendingFrom:ExactInterval? = null):BackupRecord
 @Serializable @SerialName("completion") internal data class BCompletion(val key:OccurrenceKey):BackupRecord
 @Serializable @SerialName("reminders") internal data class BPolicy(val subject:ReminderSubject,val inherit:Boolean):BackupRecord
 @Serializable @SerialName("rule") internal data class BRule(val subject:ReminderSubject,val rule:ReminderRule,val order:Int):BackupRecord
@@ -44,6 +45,15 @@ import kotlinx.serialization.Serializable
 }
 @Serializable @SerialName("appearance") internal data class BAppearance(@Serializable(with = PortableAppearance::class) val value:Appearance):BackupRecord
 @Serializable @SerialName("preferences") internal data class BPreferences(val restore:RestorePolicy,val keep:Boolean):BackupRecord
+@Serializable @SerialName("energySettings") internal data class BEnergySettings(val value:EnergySettings):BackupRecord
+@Serializable @SerialName("energyEffort") internal data class BEffort(val subject:EnergySubject,val level:EffortLevel,
+    val assignmentVersion:Long,val sourceOwner:Owner?,val labelKey:String):BackupRecord
+@Serializable @SerialName("energyDay") internal data class BEnergyDay(val day:Long,val zoneId:String,val value:DailyEnergyReview,val updatedAtMillis:Long):BackupRecord
+@Serializable @SerialName("energyObservation") internal data class BEnergyObservation(val subject:EnergySubject,val completedAtMillis:Long,val cancelledAtMillis:Long?,
+    val value:EnergyFeedback,val plannedMillis:Long?,val plannedEffort:EffortLevel?,val seriesKey:String?,val familyKey:String,val effortLabelKey:String?):BackupRecord {
+    fun row(revision:Long) = EnergyObservationRow(subject.storageKey(),completedAtMillis,cancelledAtMillis,value.recordedDay,value.zoneId,plannedMillis,plannedEffort,
+        value.actualMinutes,value.feltEffort,value.excludeFromLearning,seriesKey,familyKey,effortLabelKey,revision)
+}
 
 internal fun Owner.authority() = when(this) {
     Owner.QUEUE -> BackupPart.QUEUE; Owner.FRAME -> BackupPart.STACK; Owner.DONE, Owner.REMOVED -> BackupPart.TODAY
@@ -56,6 +66,8 @@ internal fun BackupRecord.part():BackupPart = when(this) {
     is BGraph,is BNode,is BEdge -> BackupPart.GRAPHS; is BTerm,is BClass -> BackupPart.COURSES
     is BCountdown -> BackupPart.COUNTDOWNS; is BThread,is BMessage,is BImage,is BDocument -> BackupPart.HISTORY
     is BAppearance -> BackupPart.APPEARANCE; is BPreferences -> BackupPart.PREFERENCES
+    is BEnergySettings,is BEnergyDay,is BEnergyObservation -> BackupPart.ENERGY
+    is BEffort -> sourceOwner?.authority() ?: if ((subject as? EnergySubject.Occurrence)?.key is OccurrenceKey.Course) BackupPart.COURSES else BackupPart.TODAY
 }
 /** Compound keys are tuples, never text joined with an ambiguous delimiter. */
 internal fun BackupRecord.identity(): Pair<Class<out BackupRecord>,Any> = javaClass to when(this) {
@@ -65,6 +77,7 @@ internal fun BackupRecord.identity(): Pair<Class<out BackupRecord>,Any> = javaCl
     is BEdge -> graphId to edge; is BTerm -> id to source; is BClass -> CourseOccurrenceId.of(termId,source,meeting)
     is BCountdown -> value.id; is BThread -> id; is BMessage -> id; is BImage -> id; is BDocument -> id
     is BAppearance,is BPreferences -> Unit
+    is BEnergySettings -> Unit; is BEnergyDay -> day; is BEnergyObservation -> subject; is BEffort -> subject
 }
 
 private fun Appearance.mapPhotos(map:(String)->String):Appearance {

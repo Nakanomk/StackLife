@@ -13,11 +13,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigationevent.DirectNavigationEventInput
 import androidx.navigationevent.NavigationEvent
@@ -49,15 +51,17 @@ class SceneMotionTest {
     private val ui = createAndroidComposeRule<ComponentActivity>()
     @get:Rule val rules: RuleChain = RuleChain.outerRule(store).around(ui)
     @OptIn(ExperimentalTestApi::class)
-    private fun show(vararg commands: PlannerCommand, reduced: Boolean = false, fontScale: Float? = null, glass: Boolean = true) {
+    private fun show(vararg commands: PlannerCommand, reduced: Boolean = false, fontScale: Float? = null, glass: Boolean = true,
+        rtl: Boolean = false, appearance: Appearance = Appearance(start = Destination.WORKSPACE, reduceMotion = reduced, glass = glass)) {
         runBlocking {
-            store.apply(PlannerCommand.EditAppearance(AppearancePatch.Replace(
-                Appearance(start = Destination.WORKSPACE, reduceMotion = reduced, glass = glass))), *commands)
+            store.apply(PlannerCommand.EditAppearance(AppearancePatch.Replace(appearance)), *commands)
         }
         ui.setContent {
             val model = viewModel { WorkspaceViewModel(store.api) }
-            if (fontScale == null) StackLifeApp(model) else
-                DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(fontScale)) { StackLifeApp(model) }
+            CompositionLocalProvider(LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LocalLayoutDirection.current) {
+                if (fontScale == null) StackLifeApp(model) else
+                    DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(fontScale)) { StackLifeApp(model) }
+            }
         }
         ui.waitUntil(12_000) { ui.onAllNodesWithTag("queue").fetchSemanticsNodes().size == 1 }
     }
@@ -125,6 +129,99 @@ class SceneMotionTest {
         assertTrue("Need real uncovered text or controls in this keyframe", edges > 15)
         assertTrue("Detail/chrome leaked or erased the original scene outside $clip: $changed changed / $edges edges",
             changed <= maxOf(8, edges / 12))
+    }
+
+    private val swipeAppearance = Appearance(start = Destination.WORKSPACE, glass = false, fullScreenSwipeBack = true)
+    private fun openSettings() =
+        ui.onNode(hasContentDescription(ui.activity.getString(R.string.ui_settings)) and hasClickAction()).performClick()
+
+    // Start well inside the content, not in the system gesture inset. Leave the finger down
+    // across test calls so the preview is sampled before a release could navigate anywhere.
+    private fun holdPageSwipe(rtl: Boolean = false) = ui.onRoot().performTouchInput {
+        val start = if (rtl) .84f else .16f
+        val travel = if (rtl) -.68f else .68f
+        down(percentOffset(start, .53f))
+        for (step in 1..8) moveTo(percentOffset(start + travel * step / 8, .53f), delayMillis = 32)
+    }
+
+    private fun releasePageSwipe() = ui.onRoot().performTouchInput { advanceEventTime(180); up() }
+
+    @Test fun contentSwipeIsOffByDefaultButSystemBackStillPreviewsSettings() {
+        show(glass = false)
+        openSettings()
+        val full = bounds("route:settings")
+        holdPageSwipe()
+        assertEquals(full, bounds("route:settings"))
+        releasePageSwipe()
+        assertEquals(full, bounds("route:settings"))
+        withClockAndBack { input ->
+            start(input); seek(input, .65f)
+            assertTrue(bounds("route:settings").width < full.width * .8f)
+            complete(input)
+        }
+        ui.onNodeWithTag("queue").assertIsDisplayed()
+    }
+
+    @Test fun contentSwipeRevealsSettingsBeforeLiftRetracesAndPopsOnlyEnergy() {
+        show(appearance = swipeAppearance)
+        openSettings()
+        val row = ui.onNodeWithTag("settings-energy").performScrollTo()
+        val settings = pixels()
+        row.performClick()
+        val page = "route:energy"
+        val full = bounds(page)
+        holdPageSwipe()
+        val held = bounds(page)
+        assertTrue("Energy must move while the finger is held", held.height < full.height * .6f)
+        assertUncoveredPixels(settings, pixels(awaitFrameCommit = true), held)
+        ui.onRoot().performTouchInput { moveTo(percentOffset(.25f, .53f), delayMillis = 160) }
+        assertTrue("Reversing the same finger must reopen the live page", bounds(page).height > held.height + full.height * .35f)
+        releasePageSwipe()
+        assertEquals(full, bounds(page))
+        holdPageSwipe(); releasePageSwipe()
+        ui.onNodeWithTag(page).assertDoesNotExist()
+        ui.onNodeWithTag("settings-energy").assertIsDisplayed() // Not the workspace two levels down.
+    }
+
+    @Test fun rtlContentSwipeReturnsOnlyWhenTravellingToTheLeft() {
+        show(rtl = true, appearance = swipeAppearance)
+        openSettings()
+        val full = bounds("route:settings")
+        holdPageSwipe()
+        assertEquals(full, bounds("route:settings"))
+        releasePageSwipe()
+        holdPageSwipe(rtl = true)
+        assertTrue(bounds("route:settings").width < full.width * .8f)
+        releasePageSwipe()
+        ui.onNodeWithTag("route:settings").assertDoesNotExist()
+        ui.onNodeWithTag("queue").assertIsDisplayed()
+    }
+
+    @Test fun contentSwipeCannotPopAboutBehindItsHelpPane() {
+        show(appearance = swipeAppearance)
+        openSettings()
+        ui.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasTestTag("route:settings")))
+            .performScrollToNode(hasTestTag("settings-about"))
+        click(ui.onNodeWithTag("settings-about"))
+        val aboutList = ui.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasTestTag("pane:HOME")),
+            useUnmergedTree = true)
+        aboutList.performScrollToNode(hasTestTag("about-help"))
+        click(ui.onNodeWithTag("about-help"))
+        val pane = bounds("pane:HELP", painted = true)
+        val route = bounds("route:about")
+        holdPageSwipe()
+        assertEquals(pane, bounds("pane:HELP", painted = true))
+        assertEquals(route, bounds("route:about"))
+        releasePageSwipe()
+        val helpPane = hasAnyAncestor(hasTestTag("pane:HELP"))
+        ui.onNode(helpPane and hasScrollToIndexAction(), useUnmergedTree = true)
+            .performScrollToNode(hasTestTag("open-guidance"))
+        ui.onNodeWithTag("open-guidance").assertIsDisplayed()
+        ui.onNode(helpPane and hasContentDescription(ui.activity.getString(R.string.ui_back)) and hasClickAction()).performClick()
+        ui.onNodeWithTag("about-help").assertIsDisplayed()
+        holdPageSwipe(); releasePageSwipe()
+        ui.onNodeWithTag("route:about").assertDoesNotExist()
+        ui.onNodeWithTag("settings-about").assertIsDisplayed()
     }
 
     private fun keepFrame(name: String, pixels: PixelMap) {

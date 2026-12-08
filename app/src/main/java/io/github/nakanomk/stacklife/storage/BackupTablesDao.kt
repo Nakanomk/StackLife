@@ -20,7 +20,7 @@ import io.github.nakanomk.stacklife.planner.Owner
     @Query("SELECT occurrenceKey FROM agenda_completions ORDER BY occurrenceKey") fun completions():List<String>
     @Query("SELECT * FROM reminder_settings ORDER BY subject") fun policies():List<ReminderSettingRow>
     @Query("SELECT * FROM reminder_rules ORDER BY subject,rowid") fun rules():List<ReminderRuleRow>
-    @Query("SELECT * FROM plan_graphs ORDER BY rowid") fun graphs():List<GraphRow>
+    @Query("SELECT * FROM plan_graphs ORDER BY displayOrder, id DESC") fun graphs():List<GraphRow>
     @Query("SELECT * FROM graph_nodes ORDER BY graphId,id") fun nodes():List<GraphNodeRow>
     @Query("SELECT * FROM graph_edges ORDER BY graphId,fromId,toId") fun edges():List<GraphEdgeRow>
     @Query("SELECT * FROM course_meetings ORDER BY termId,source,week,day,firstPeriod,lastPeriod,title,room") fun meetings():List<CourseRow>

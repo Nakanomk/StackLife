@@ -132,6 +132,10 @@ class AssistantProposalTest {
         tag("assistant-attach").performClick()
         tag("assistant-pick-photos").performClick()
     }
+    private fun openScope(prefix: String = "assistant") {
+        tag("$prefix-attach").performClick()
+        tag("$prefix-edit-scope").performClick()
+    }
     private fun checkReplyFootprint(prefix: String) {
         val field = tag("$prefix-input")
         val shell = tag("$prefix-composer")
@@ -139,6 +143,7 @@ class AssistantProposalTest {
         val one = shell.fetchSemanticsNode().size
         val id = field.fetchSemanticsNode().id
         field.performTextReplacement("文")
+        ui.onNodeWithText(ui.activity.getString(R.string.assistant_scope_all), substring = true).assertDoesNotExist()
         assertEquals(one, shell.fetchSemanticsNode().size)
         field.performTextClearance()
         assertEquals(one, shell.fetchSemanticsNode().size)
@@ -160,10 +165,11 @@ class AssistantProposalTest {
         button.performClick()
         tag("assistant-confirm-apply").performClick()
     }
-    private fun narrowFirstSend(text: String, field: String) {
+    private fun narrowFirstSend(text: String, vararg fields: String) {
         tag("assistant-input").performTextReplacement(text)
-        tag("assistant-disclosure").performClick()
-        await(hasText(field) and hasClickAction()).performScrollTo().performClick()
+        openScope()
+        await(hasText("127.0.0.1", substring = true)).assertIsDisplayed()
+        for (field in fields) await(hasText(field) and hasClickAction()).performScrollTo().performClick()
         await(hasText(ui.activity.getString(R.string.ui_ok)) and hasClickAction()).performClick()
         tag("assistant-send").performClick()
     }
@@ -171,8 +177,11 @@ class AssistantProposalTest {
     @Test fun inaccessibleRecipientDisablesTheSendAction() {
         File(inst.targetContext.noBackupFilesDir, connectionName).writeBytes(byteArrayOf(1, 2, 3))
         tag("assistant-input").performTextReplacement("Keep this message local")
-        await(hasTestTag("assistant-disclosure") and hasText(ui.activity.getString(R.string.assistant_settings_unavailable), substring = true))
-        tag("assistant-send").assertIsNotEnabled()
+        val error = ui.activity.getString(R.string.assistant_settings_unavailable)
+        await(hasTestTag("assistant-send") and hasContentDescription(error, substring = true)).assertIsNotEnabled()
+        ui.onNodeWithText(error, substring = true).assertDoesNotExist()
+        openScope()
+        await(hasText(error)).assertIsDisplayed()
         assertEquals(0, server.requestCount)
     }
 
@@ -216,10 +225,12 @@ class AssistantProposalTest {
     private fun reply(text: String) {
         server.enqueue(MockResponse(body = """{"choices":[{"message":{"role":"assistant","content":${JsonPrimitive(text)}},"finish_reason":"stop"}]}"""))
     }
-    private fun toolCall(name: String, args: String) {
-        val fn = buildJsonObject { put("name", name); put("arguments", args) }
-        val tc = buildJsonObject { put("id", "call-${++call}"); put("type", "function"); put("function", fn) }
-        val reply = """{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[$tc]}}]}"""
+    private fun toolCall(name: String, args: String) = toolCalls(name to args)
+    private fun toolCalls(vararg calls: Pair<String, String>) {
+        val batch = buildJsonArray { for ((name, args) in calls) addJsonObject {
+            put("id", "call-${++call}"); put("type", "function"); putJsonObject("function") { put("name", name); put("arguments", args) }
+        } }
+        val reply = """{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":$batch}}]}"""
         server.enqueue(MockResponse(body = reply))
     }
     private fun graphList() = runBlocking { (store.api.observe(PlannerQuery.Graphs).first() as GraphList).graphs }
@@ -246,9 +257,11 @@ class AssistantProposalTest {
         input.performClick().performTextInput(prompt)
         ui.onNodeWithTag("assistant-sheet").assertDoesNotExist()
         assertEquals(0, server.requestCount)
-        tag("assistant-disclosure").assertTextContains("笔记、栈帧原因、课名与地点", substring = true)
-        tag("assistant-send").assertContentDescriptionContains("按需查询全范围", substring = true)
-        toolCall("planner_query", """{"kind":"current"}"""); toolCall("planner_propose", composite)
+        val scope = ui.activity.getString(R.string.assistant_scope_all)
+        ui.onNodeWithText(scope, substring = true).assertDoesNotExist()
+        tag("assistant-send").assertContentDescriptionContains(scope, substring = true)
+        toolCalls("planner_query" to """{"kind":"graphs"}""", "planner_query" to """{"kind":"current"}""")
+        toolCall("planner_propose", composite)
         tag("assistant-send").performClick()
         ui.runOnUiThread { assistant.send() }
         val apply = tag("assistant-apply"); val pending = requireNotNull(assistant.state.value.pending)
@@ -268,6 +281,14 @@ class AssistantProposalTest {
         val firstMessages = Json.parseToJsonElement(first.body!!.utf8()).jsonObject.getValue("messages").jsonArray
         assertEquals(1, firstMessages.count { it.jsonObject["content"]?.jsonPrimitive?.content == prompt })
         val outgoing = Json.parseToJsonElement(second.body!!.utf8()).jsonObject["messages"]!!.jsonArray
+        assertEquals(firstMessages, JsonArray(outgoing.dropLast(3)))
+        val calls = outgoing[outgoing.size - 3].jsonObject.getValue("tool_calls").jsonArray
+        val resultIds = outgoing.takeLast(2).map { it.jsonObject.getValue("tool_call_id").jsonPrimitive.content }
+        assertEquals(listOf("call-1", "call-2"), resultIds)
+        assertEquals(resultIds, calls.map { it.jsonObject.getValue("id").jsonPrimitive.content })
+        val graphs = outgoing[outgoing.size - 2].jsonObject
+        assertEquals("tool", graphs.getValue("role").jsonPrimitive.content)
+        assertTrue(Json.parseToJsonElement(graphs.getValue("content").jsonPrimitive.content).jsonObject.getValue("rows").jsonArray.isEmpty())
         val data = outgoing.last().jsonObject
         assertEquals("tool", data["role"]!!.jsonPrimitive.content); assertTrue(data.toString().contains("眼前的工作"))
         assertTrue(data.toString().contains("不可外发的测试备注")); assertFalse(outgoing.toString().contains("only-this-fixture"))
@@ -383,8 +404,24 @@ class AssistantProposalTest {
         }
     }
 
+    @Test fun switchingPagesWithNoDraftUsesFreshAccessWithoutContactingTheService() {
+        openScope()
+        tag("assistant-scope-none").performScrollTo().performClick()
+        await(hasText(ui.activity.getString(R.string.ui_ok)) and hasClickAction()).performClick()
+        tag("nav:graphs").performClick()
+        tag("assistant-send").assertContentDescriptionContains(ui.activity.getString(R.string.assistant_scope_all), substring = true)
+        assertEquals(0, server.requestCount)
+        toolCall("planner_query", """{"kind":"queue","limit":1}"""); reply("跨页读取")
+        send("只读队首"); await(hasText("跨页读取"))
+        assertFalse("不可外发的测试备注" in server.takeRequest(3, TimeUnit.SECONDS)!!.body!!.utf8())
+        assertTrue("不可外发的测试备注" in server.takeRequest(3, TimeUnit.SECONDS)!!.body!!.utf8())
+    }
+
     @Test fun changingRootTabsKeepsFocusAndSendsOnceForTheOriginalDate() {
         val prompt = "安排还是刚才那一天"
+        openScope()
+        await(hasText(ui.activity.getString(R.string.assistant_share_notes)) and hasClickAction()).performScrollTo().performClick()
+        await(hasText(ui.activity.getString(R.string.ui_ok)) and hasClickAction()).performClick()
         val input = tag("assistant-input")
         input.performClick().performTextInput(prompt)
         val originLabel = input.fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single()
@@ -404,9 +441,18 @@ class AssistantProposalTest {
         input.assertContentDescriptionEquals(originLabel)
         assertEquals(0, server.requestCount)
         capture("assistant-bound-draft.png")
+        val scopeLabel = hasText("草稿范围：", substring = true)
+        ui.onNode(scopeLabel).assertDoesNotExist()
+        openScope()
+        val shownScope = await(scopeLabel).fetchSemanticsNode().config[SemanticsProperties.Text].single().text
+        await(hasText(ui.activity.getString(R.string.ui_ok)) and hasClickAction()).performClick()
+        input.assertTextContains(prompt)
+        assertEquals(0, server.requestCount)
         reply("收到")
         tag("assistant-send").performClick()
         val origin = assistant.state.value.page as AssistantPage.Day
+        assertFalse(assistant.state.value.grant.notes)
+        assertEquals(ui.activity.getString(R.string.assistant_draft_scope, origin.scopeName()), shownScope)
         assertTrue(origin.date.toString() in originLabel && origin.zone.id in originLabel)
         val answer = await(hasText("收到"))
         val outbound = await(hasText(prompt))
@@ -680,11 +726,22 @@ class AssistantProposalTest {
     }
 
     @Test fun editingOnlyDurationPreservesUndisclosedNotesAndClosedRequestsCannotWrite() = runBlocking {
+        val initial = store.state().queue.single()
+        val steps = listOf(TaskStep("fixture-step", "仅本机步骤", true))
+        val subject = EnergySubject.Task(initial.id)
+        store.apply(PlannerCommand.TaskEdit(initial.id, steps = steps),
+            PlannerCommand.SetEnergySettings(EnergySettings(enabled = true), store.state().revision),
+            PlannerCommand.SetEventEffort(subject, EffortLevel.HEAVY, store.state().revision))
         val task = store.state().queue.single()
         toolCall("planner_query", """{"kind":"current"}""")
         toolCall("planner_propose", """{"commands":[{"kind":"task_edit","taskId":"${task.id}","minutes":45}]}""")
-        narrowFirstSend("只把预计时长改成 45 分钟", ui.activity.getString(R.string.assistant_share_notes)); approve()
+        narrowFirstSend("只把预计时长改成 45 分钟", ui.activity.getString(R.string.assistant_share_notes), "发送已授权事项的步骤"); approve()
         await(hasText("已应用这些更改。")); assertEquals(task.copy(minutes = 45), store.state().queue.single())
+        assertEquals(EffortLevel.HEAVY, (store.api.observe(PlannerQuery.EventEnergy(subject)).first() as EventEnergyView).manual)
+        repeat(2) {
+            val sent = server.takeRequest(2, TimeUnit.SECONDS)!!.body!!.utf8()
+            assertFalse("仅本机步骤" in sent || "不可外发的测试备注" in sent || "fixture-step" in sent)
+        }
         val committed = store.state()
         server.enqueue(MockResponse.Builder().headersDelay(2, TimeUnit.SECONDS).body("""{"choices":[{"message":{"role":"assistant","content":"过时答复"},"finish_reason":"stop"}]}""").build())
         send("取消这一条"); ui.waitUntil(5_000) { server.requestCount == 3 }
@@ -692,6 +749,69 @@ class AssistantProposalTest {
         reply("新对话"); send("重新开始"); await(hasText("新对话"))
         assertEquals(listOf("重新开始", "新对话"), assistant.state.value.lines.map { it.text })
         assertNull(assistant.state.value.pending); assertEquals(committed, store.state())
+    }
+
+    @Test fun energyExplanationQueriesOnSendAndKeepsChosenLimitsUntilTheConversationEnds() = runBlocking {
+        val from = LocalDate.of(2026, 1, 2)
+        val through = from.plusDays(6)
+        val zone = ZoneId.of("Asia/Shanghai")
+        ui.runOnUiThread { assistant.openEnergyExplanation(from, through, zone) }
+        tag("assistant-input").assertTextContains(from.toString(), substring = true)
+        assertEquals(Disclosure.All, assistant.state.value.grant); assertEquals(0, server.requestCount)
+        val query = """{"kind":"energy_summary","fromDate":"$from","throughDate":"$through","zone":"${zone.id}"}"""
+        toolCall("planner_query", query); reply("分析完成")
+        tag("assistant-send").performClick(); await(hasText("分析完成"))
+        assertEquals(2, server.requestCount)
+        val initial = server.takeRequest(2, TimeUnit.SECONDS)!!.body!!.utf8()
+        assertFalse("眼前的工作" in initial)
+        val aggregates = server.takeRequest(2, TimeUnit.SECONDS)!!.body!!.utf8()
+        assertTrue("recordedLoad" in aggregates); assertFalse("不可外发的测试备注" in aggregates)
+        tag("assistant-attach").performClick()
+        await(hasTestTag("assistant-energy-summary") and isEnabled()).performClick()
+        val recipient = requireNotNull(connection.profile())
+        val confirmation = isDialog() and hasAnyDescendant(hasTestTag("assistant-authorize-energy"))
+        await(hasText("${recipient.baseUrl} · ${recipient.model}") and hasAnyAncestor(confirmation)).assertIsDisplayed()
+        tag("assistant-authorize-energy").performClick()
+        await(hasText(ui.activity.getString(R.string.ui_ok)) and hasClickAction()).performClick()
+        assertEquals(2, server.requestCount)
+        toolCall("planner_query", query); reply("只解释本地登记")
+        send("只查我选的日期")
+        await(hasText("只解释本地登记"))
+        server.takeRequest(2, TimeUnit.SECONDS)
+        val sent = Json.parseToJsonElement(server.takeRequest(2, TimeUnit.SECONDS)!!.body!!.utf8()).jsonObject
+            .getValue("messages").jsonArray.last().jsonObject.getValue("content").jsonPrimitive.content
+        assertTrue("plannedLoad" in sent && "recordedLoad" in sent)
+        assertFalse("眼前的工作" in sent || "不可外发的测试备注" in sent)
+        assertEquals(EnergyDisclosureRange(from.toEpochDay(), through.toEpochDay(), zone.id), assistant.state.value.grant.energy)
+        toolCall("planner_query", query.replace(through.toString(), through.plusDays(1).toString()))
+        send("改查另一段日期")
+        await(hasText("精力摘要须使用所选日期范围和时区。", substring = true))
+        assertEquals(5, server.requestCount)
+    }
+
+    @Test fun changedServiceRevokesUnsentEnergyRangeWithoutSendingTheDraft() = runBlocking {
+        val date = LocalDate.of(2026, 1, 2)
+        ui.runOnUiThread { assistant.openEnergyExplanation(date, date, ZoneId.of("Asia/Shanghai")) }
+        tag("assistant-attach").performClick()
+        await(hasTestTag("assistant-energy-summary") and isEnabled()).performClick()
+        tag("assistant-authorize-energy").performClick()
+        await(hasText(ui.activity.getString(R.string.ui_ok)) and hasClickAction()).performClick()
+        assertTrue(assistant.state.value.grant.energy is EnergyDisclosureRange)
+        connection.save("https://127.0.0.1:${server.port}/replacement/v1", "其他验收模型", "second-fixture-key")
+        ui.waitUntil(5_000) { assistant.state.value.grant == Disclosure.All }
+        tag("assistant-send").performClick()
+        await(hasText("服务配置已变更", substring = true))
+        assertEquals(0, server.requestCount)
+        assertTrue(store.db.conversationHistory().observeConversations().first().isEmpty())
+        val next = date.plusMonths(2)
+        toolCall("planner_query", """{"kind":"energy_summary","fromDate":"$next","throughDate":"$next","zone":"UTC"}""")
+        reply("新服务已读取")
+        send("解释 $next 的摘要"); await(hasText("新服务已读取"))
+        val first = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("/replacement/v1/chat/completions", first.target)
+        assertFalse(date.toString() in first.body!!.utf8())
+        val result = server.takeRequest(2, TimeUnit.SECONDS)!!.body!!.utf8()
+        assertTrue(next.toString() in result && "recordedLoad" in result); assertFalse("second-fixture-key" in result)
     }
 
     @Test fun reviewedCourseDraftOnlyExposesItsIdAndNeedsOneConfirmation() = runBlocking {
@@ -771,6 +891,10 @@ class AssistantProposalTest {
         tag("assistant-history").performClick()
         await(hasText(text(io.github.nakanomk.stacklife.R.string.assistant_local_only))).assertIsDisplayed()
         tag("assistant-history-thread-$id").performClick()
+        openScope("history-reply")
+        await(hasText(profile.origin)).assertIsDisplayed()
+        await(hasText(text(R.string.ui_ok)) and hasClickAction()).performClick()
+        tag("history-reply-send").assertIsNotEnabled()
         tag("history-reply-input").performTextReplacement("Still local")
         ui.onNodeWithText(recipient).assertDoesNotExist()
         val anchor = await(info).assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
@@ -814,6 +938,24 @@ class AssistantProposalTest {
         assertEquals(listOf(id, other), history.observeConversations().first().map { it.id })
         assertEquals(listOf("接着最后一条", "接上了"), history.observeMessages(id).first().takeLast(2).map { it.text })
         assertEquals(baseline, store.state())
+    }
+
+    @Test fun scopeSelectNoneBlocksCurrentReadsAndSelectAllRestoresOnDemandAccess() {
+        openScope()
+        tag("assistant-scope-none").performScrollTo().performClick()
+        await(hasText(ui.activity.getString(R.string.ui_ok)) and hasClickAction()).performClick()
+        toolCall("planner_query", """{"kind":"current"}""")
+        send("不要读取本机数据")
+        await(hasText("此对话未授权业务数据查询。", substring = true))
+        val restricted = server.takeRequest(3, TimeUnit.SECONDS)!!.body!!.utf8()
+        assertFalse("pageContext" in restricted || "眼前的工作" in restricted)
+        openScope()
+        tag("assistant-scope-all").performScrollTo().performClick()
+        await(hasText(ui.activity.getString(R.string.ui_ok)) and hasClickAction()).performClick()
+        toolCall("planner_query", """{"kind":"queue","limit":1}"""); reply("读取所选页")
+        send("读取队首"); await(hasText("读取所选页"))
+        assertFalse("不可外发的测试备注" in server.takeRequest(3, TimeUnit.SECONDS)!!.body!!.utf8())
+        assertTrue("不可外发的测试备注" in server.takeRequest(3, TimeUnit.SECONDS)!!.body!!.utf8())
     }
 
     @Test fun changingDisclosureOnlyAffectsAnExplicitNewSendAndDoesNotForwardOldChat() {

@@ -5,7 +5,6 @@
     <string name="today_add_task">添加任务</string>
     <string name="today_adjust_slot">调整时段</string>
     <string name="today_cancel">取消</string>
-    <string name="today_checking">检查时段中</string>
     <string name="today_checking_slot">正在核对时段…</string>
     <string name="today_choose_date">选择日期，%1$s</string>
     <string name="today_choose_offset">该时刻出现两次，请选择 UTC 偏移</string>
@@ -39,7 +38,6 @@
     <string name="today_next_day">后一天</string>
     <string name="today_now_at">现在 %1$s</string>
     <string name="today_outside_gap">起止时间须在所选空闲时段内</string>
-    <string name="today_positive_minutes">时长须为正整数分钟</string>
     <string name="today_previous_day">前一天</string>
     <string name="today_queue">队列</string>
     <string name="today_release_resize">松手调整结束时间</string>

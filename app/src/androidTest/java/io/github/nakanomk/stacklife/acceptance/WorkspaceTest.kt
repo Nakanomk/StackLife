@@ -300,6 +300,169 @@ class WorkspaceTest {
         store.reopen(); assertRestored()
     }
 
+    @Test fun deletingFrameAppendsOnlyStillOwnedTasksAndPreservesTheirSlots() = checkFrameDeletion(keep = true)
+    @Test fun deletingFrameRetiresOnlyStillOwnedTasksAndCancelsTheirSchedules() = checkFrameDeletion(keep = false)
+
+    private fun checkFrameDeletion(keep: Boolean) = runBlocking {
+        val day = java.time.LocalDate.of(2027, 4, 1).toEpochDay()
+        val zone = java.time.ZoneId.of("UTC")
+        val custom = ReminderPolicy(false, listOf(ReminderRule("early", ReminderWhen.BeforeStart(300_000))))
+        store.apply(SetRestorePolicy(RestorePolicy.SWAP), KeepRestoredFrames(true),
+            TaskAdd(TaskInput("First", ref = "a", steps = listOf(TaskStep("s", "Collect", true)))),
+            TaskAdd(TaskInput("Moved", ref = "m")), TaskAdd(TaskInput("Done", ref = "d")),
+            TaskAdd(TaskInput("Removed", ref = "r")), TaskAdd(TaskInput("Last", ref = "b")),
+            exact("@a", java.time.OffsetDateTime.parse("2027-04-01T12:00Z"), 45),
+            SetSchedule("@b", SchedulePattern.Series(listOf(SeriesSegment(day, 600, zone.id, 25, day + 6)))),
+            SetReminders(ReminderSubject.Schedule("@a"), custom),
+            SetReminders(ReminderSubject.Occurrence(OccurrenceKey.Schedule("@b", day + 1)), custom),
+            exact("@m", java.time.OffsetDateTime.parse("2027-04-01T13:00Z"), 15),
+            exact("@d", java.time.OffsetDateTime.parse("2027-04-01T14:00Z"), 10),
+            FramePush("Original", listOf("@b", "@r", "@d", "@m", "@a"), ref = "f"),
+            TaskFinish("@d"), TaskRemove("@r"), FrameRestore("@f", RestoreMode.SELECTED, listOf("@m")),
+            FramePush("Elsewhere", listOf("@m")), TaskAdd(TaskInput("Keep at head")))
+        val before = store.state()
+        val target = before.frames.single { it.reason == "Original" }
+        val other = before.frames.single { it.reason == "Elsewhere" }
+        val live = target.items.mapNotNull { it.current }
+        assertEquals(listOf("First", "Last"), live.map { it.title })
+        val done = GraphLink.Task(target.items.single { it.title == "Done" }.taskId)
+        val retired = GraphLink.Task(target.items.single { it.title == "Removed" }.taskId)
+        suspend fun source(key: GraphLink) = (store.api.observe(PlannerQuery.Source(key)).first() as SourceView).source
+        val completed = source(done)
+        val removed = source(retired)
+        val first = live.first().id
+        val key = OccurrenceKey.Schedule(live.last().id, day + 1)
+        suspend fun occurrence() = (store.api.observe(PlannerQuery.Occurrence(key, zone)).first() as OccurrenceView).occurrence
+        suspend fun policy(s: ReminderSubject) = (store.api.observe(PlannerQuery.Reminders(s)).first() as ReminderView).policy
+        val originalOccurrence = requireNotNull(occurrence())
+        val scheduleReminder = ReminderSubject.Schedule(first)
+        val occurrenceReminder = ReminderSubject.Occurrence(key)
+        assertEquals(custom, policy(scheduleReminder)); assertEquals(custom, policy(occurrenceReminder))
+        fun command(revision: Long) = if (keep) FrameDelete(target.id, revision) else FrameDelete(target.id, revision, keepTasks = false)
+        val stale = command(before.revision)
+        val preview = store.proposal(stale)
+        store.apply(TaskAdd(TaskInput("Keep at tail")))
+        val changed = store.state()
+        assertEquals(CommitFailure.STALE_PREVIEW, (store.api.commit(preview.proposalId) as CommitResult.Rejected).code)
+        assertTrue(store.api.preview(listOf(stale)) is PreviewResult.Rejected)
+        assertEquals(changed, store.state())
+        val ready = store.proposal(command(changed.revision))
+        val diff = ready.changes.associateBy { it.entityId }
+        assertTrue(diff.getValue(target.id).before is FrameSnapshot)
+        assertNull(diff.getValue(target.id).after)
+        for (item in live) {
+            val change = diff.getValue(item.id)
+            assertEquals(target.id, (change.before as TaskSnapshot).frameId)
+            if (keep) {
+                assertEquals(Owner.QUEUE, (change.after as TaskSnapshot).owner)
+                assertFalse(diff.containsKey("schedule:${item.id}"))
+            } else {
+                assertNull(change.after)
+                val cancel = diff.getValue("schedule:${item.id}")
+                assertNotNull(cancel.before); assertNull(cancel.after)
+            }
+        }
+        assertEquals(changed, store.state())
+        val result = store.api.commit(ready.proposalId) as CommitResult.Applied
+        assertEquals(changed.revision + 1, result.revision)
+        assertTrue(result.effects.isEmpty())
+        assertTrue(store.api.applyWorkspaceReceipt(result.requestId, WorkspaceReceiptAction.UNDO) is CommitResult.Rejected)
+        suspend fun assertDeleted() {
+            val after = store.state()
+            assertEquals(result.revision, after.revision)
+            assertEquals(if (keep) changed.queue + live else changed.queue, after.queue)
+            assertEquals(listOf(other), after.frames)
+            assertEquals(RestorePolicy.SWAP, after.restorePolicy)
+            assertEquals(completed, source(done))
+            assertEquals(removed, source(retired))
+            for (item in live) {
+                val linked = source(GraphLink.Task(item.id))
+                if (keep) assertEquals(item.schedule, requireNotNull(linked).schedule) else assertNull(linked)
+                val slot = (store.api.observe(PlannerQuery.Schedule(item.id)).first() as ScheduleView).summary
+                assertEquals(if (keep) item.schedule else null, slot)
+            }
+            if (keep) {
+                // The occurrence's parent has moved from the frame back to the queue.
+                assertEquals(originalOccurrence.copy(owner = Owner.QUEUE), occurrence())
+                assertEquals(custom, policy(scheduleReminder)); assertEquals(custom, policy(occurrenceReminder))
+            } else {
+                assertNull(occurrence())
+                assertEquals(initialReminderPolicy, policy(scheduleReminder))
+                assertEquals(ReminderPolicy(true, emptyList()), policy(occurrenceReminder))
+            }
+        }
+        assertDeleted()
+        store.reopen(); assertDeleted()
+    }
+
+    @Test fun deletingMixedAndReferenceOnlyFramesDoesNotTouchTheirLinkedTaskOrGraph() = runBlocking {
+        val day = java.time.LocalDate.of(2027, 4, 1).toEpochDay()
+        val seed = store.proposal(SetRestorePolicy(RestorePolicy.APPEND), TaskAdd(TaskInput("Existing", ref = "x")),
+            exact("@x", java.time.OffsetDateTime.parse("2027-04-01T11:00Z"), 15),
+            TaskAdd(TaskInput("Daily", ref = "daily")),
+            SetSchedule("@daily", SchedulePattern.Series(listOf(SeriesSegment(day, 600, "UTC", 25, day + 6)))),
+            GraphCreate("Project", "g"), GraphPatch("@g", listOf(
+                GraphEdit.LinkExisting(GraphLink.Task("@x"), ref = "link"),
+                GraphEdit.LinkExisting(GraphLink.Occurrence("@daily", day + 1), ref = "slot"),
+                GraphEdit.AddNode("Generated", ref = "new"), GraphEdit.AddNode("Final", ref = "end"),
+                GraphEdit.AddEdge("@link", "@slot"), GraphEdit.AddEdge("@slot", "@new"), GraphEdit.AddEdge("@new", "@end"))),
+            GraphFrame("@g", "@slot", "Reference"), GraphFrame("@g", "@new", "Keep"), GraphFrame("@g", "@end", "Discard"))
+        assertTrue(store.api.commit(seed.proposalId) is CommitResult.Applied)
+        suspend fun graph() = store.api.observe(PlannerQuery.Graph(seed.refs.getValue("g"))).first() as GraphDetail
+        val originalGraph = graph()
+        val link = GraphLink.Occurrence(seed.refs.getValue("daily"), day + 1)
+        suspend fun external() = (store.api.observe(PlannerQuery.Source(link)).first() as SourceView).source
+        val originalOccurrence = requireNotNull(external())
+        val before = store.state()
+        val reference = before.frames.single { it.remaining == 0 }
+        val mixed = before.frames.single { it.remaining == 1 }
+        val generated = mixed.items.single { it.restorable }.current!!
+        val discard = before.frames.single { it.remaining == 2 }
+        val rescued = discard.items.single { it.title == "Generated" }.current!!
+        val retired = discard.items.single { it.title == "Final" }.current!!
+        assertTrue(discard.items.any { it.referenceOnly && it.link == link })
+        store.apply(FrameDelete(mixed.id, before.revision))
+        val partial = store.state()
+        assertEquals(setOf(reference, discard), partial.frames.toSet())
+        assertEquals(before.queue + generated, partial.queue)
+        // The selected member leaves the frame inside the very same draft; the final member is retired.
+        store.apply(FrameRestore(discard.id, RestoreMode.SELECTED, listOf(rescued.id)),
+            FrameDelete(discard.id, partial.revision, keepTasks = false))
+        val historyOnly = store.state()
+        assertEquals(listOf(reference), historyOnly.frames)
+        assertEquals(partial.queue + rescued, historyOnly.queue)
+        store.apply(FrameDelete(reference.id, historyOnly.revision, keepTasks = false))
+        suspend fun assertDeleted() {
+            val after = store.state()
+            assertTrue(after.frames.isEmpty())
+            assertEquals(historyOnly.queue, after.queue)
+            assertNull((store.api.observe(PlannerQuery.Source(GraphLink.Task(retired.id))).first() as SourceView).source)
+            assertEquals(originalOccurrence, external())
+            val current = graph()
+            assertEquals(originalGraph.nodes, current.nodes)
+            assertEquals(originalGraph.edges, current.edges)
+        }
+        assertDeleted()
+        store.reopen(); assertDeleted()
+    }
+
+    @Test fun frameDeleteRollsBackMovesIfSnapshotDeletionFails() = runBlocking {
+        store.apply(TaskAdd(TaskInput("A", ref = "a")), TaskAdd(TaskInput("B", ref = "b")),
+            exact("@a", java.time.OffsetDateTime.parse("2027-04-01T12:00Z"), 45),
+            FramePush("F", listOf("@a", "@b")), TaskAdd(TaskInput("X")))
+        val before = store.state()
+        store.db.openHelper.writableDatabase.execSQL("""
+            CREATE TRIGGER reject_frame_delete BEFORE DELETE ON frames
+            BEGIN SELECT RAISE(ABORT, 'keep this frame'); END
+        """.trimIndent())
+        for (keep in listOf(true, false)) {
+            val ready = store.proposal(FrameDelete(before.frames.single().id, before.revision, keepTasks = keep))
+            assertEquals(CommitFailure.STORAGE, (store.api.commit(ready.proposalId) as CommitResult.Rejected).code)
+            assertEquals(before, store.state())
+            store.reopen(); assertEquals(before, store.state())
+        }
+    }
+
     @Test fun frameRetireRejectsMixedOwnershipAndStalePreviewWithoutDeletingTheRest() = runBlocking {
         store.apply(FrameCreate("F", listOf(TaskInput("A"), TaskInput("B"))), TaskAdd(TaskInput("X")))
         val before = store.state(); val f = before.frames.single(); val ids = f.items.map { it.taskId }

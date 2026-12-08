@@ -17,6 +17,9 @@ import io.github.nakanomk.stacklife.i18n.AppLanguage
 import io.github.nakanomk.stacklife.i18n.uiText
 import io.github.nakanomk.stacklife.markdown.PlannerMarkdown
 import io.github.nakanomk.stacklife.markdown.markdownSummary
+import io.github.nakanomk.stacklife.energy.label
+import io.github.nakanomk.stacklife.energy.energyRating
+import io.github.nakanomk.stacklife.workspace.TaskSteps
 import io.github.nakanomk.stacklife.planner.*
 import io.github.nakanomk.stacklife.transitions.CardMetadata
 import io.github.nakanomk.stacklife.transitions.CardSummary
@@ -54,10 +57,15 @@ internal fun ChangePreview(change: PlannerChange, modifier: Modifier = Modifier)
                 is QueueSnapshot -> QueuePreview(snapshot, opposite as? QueueSnapshot, isBefore)
                 is FrameSnapshot -> FramePreview(snapshot)
                 is GraphSnapshot -> GraphChangeDiagram(snapshot, opposite as? GraphSnapshot, isBefore)
+                is GraphOrderSnapshot -> {
+                    PreviewTitle(uiText("Graph order", "流程图顺序"))
+                    snapshot.items.forEachIndexed { index, graph -> Text("${index + 1}. ${graph.title}") }
+                }
                 is GoalGenerationSnapshot -> {
                     PreviewTitle(snapshot.order.last().title)
                     for ((index, node) in snapshot.order.withIndex()) {
                         Text("${index + 1}. ${node.title}")
+                        if (node.steps.isNotEmpty()) TaskSteps(node.steps)
                         val s = node.linkState
                         CardMetadata {
                             Text(when {
@@ -89,7 +97,28 @@ internal fun ChangePreview(change: PlannerChange, modifier: Modifier = Modifier)
                         val zone = ZoneId.of(snapshot.zone)
                         Text(if (i.point) snapshotTime(i.startMillis,zone) else "${snapshotTime(i.startMillis,zone)} – ${snapshotTime(i.endMillis,zone)}")
                     }
+                    if (snapshot.pendingFrom != null) Text(uiText("Waiting to be scheduled · this occurrence", "本次待排"))
+                    snapshot.overlapCount?.takeIf { it > 0 }?.let { Text(uiText("Overlaps $it other events", "与其他 $it 项日程重叠")) }
                     Completed(snapshot.completed)
+                }
+                is EnergyChangeSnapshot -> {
+                    PreviewTitle(uiText("Energy management", "精力管理"))
+                    snapshot.settings?.let {
+                        Text(if (it.enabled) uiText("Local learning on", "已启用本机学习") else uiText("Local learning paused", "已暂停本机学习"))
+                        Text(it.manualCapacityUnits?.let { n -> uiText("Manual capacity: $n", "手动参考容量：$n") } ?: uiText("No manual capacity", "未设手动容量"))
+                        Text(if (it.showOverload) uiText("Above-reference hint on", "开启超量提示") else uiText("Above-reference hint off", "关闭超量提示"))
+                    }
+                    snapshot.level?.let { Text(it.label()) }
+                    snapshot.day?.let { Text(LocalDate.ofEpochDay(it).toString()) }
+                    snapshot.review?.let { Text(energyRating(it.rating)); if (it.excludeFromLearning) Text(uiText("Excluded from learning", "不计学习")) }
+                    snapshot.feedback?.let {
+                        Text("${LocalDate.ofEpochDay(it.recordedDay)} · ${it.zoneId}")
+                        Text(it.actualMinutes?.let { n -> uiText("Actual: $n min", "实际耗时：$n 分钟") } ?: uiText("Actual duration unknown", "实际耗时未知"))
+                        it.feltEffort?.let { level -> Text(level.label()) }
+                        if (it.excludeFromLearning) Text(uiText("Excluded from learning", "不计学习"))
+                    }
+                    snapshot.observationCount?.let { Text(uiText("Completion records: $it", "完成记录：$it")) }
+                    snapshot.reviewCount?.let { Text(uiText("Daily reviews: $it", "每日自评：$it")) }
                 }
                 is ReminderSnapshot -> {
                     PreviewTitle(snapshot.title)
@@ -189,6 +218,8 @@ internal fun ChangePreview(change: PlannerChange, modifier: Modifier = Modifier)
     if (task.scheduleDefaults != neutralDefaults || other?.scheduleDefaults?.let { it != neutralDefaults } == true) {
         DefaultsPreview(task.scheduleDefaults)
     }
+    if (task.steps.isNotEmpty()) TaskSteps(task.steps)
+    else if (!other?.steps.isNullOrEmpty()) Text(uiText("No steps", "无步骤"))
     if (task.notes.isNotEmpty() || !other?.notes.isNullOrEmpty()) PreviewNote(task.notes)
 }
 
@@ -238,6 +269,8 @@ internal fun snapshotTime(millis: Long, zone: ZoneId): String = Instant.ofEpochM
             else -> uiText("Snapshot only", "仅历史快照") }) }
         if (item.schedule != null) Text(io.github.nakanomk.stacklife.workspace.scheduleText(item.schedule))
         else if (item.startMillis != null && item.endMillis != null) Text("${snapshotTime(item.startMillis, ZoneId.systemDefault())} – ${snapshotTime(item.endMillis, ZoneId.systemDefault())}")
+        if (item.pendingOccurrence) Text(uiText("Unscheduled when saved", "保存时待排"))
+        if (item.steps.isNotEmpty()) TaskSteps(item.steps)
         if (item.scheduleDefaults != neutralDefaults) DefaultsPreview(item.scheduleDefaults)
         if (item.notes.isNotEmpty()) CardSummary(remember(item.notes) { markdownSummary(item.notes) })
     }

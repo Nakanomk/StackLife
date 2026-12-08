@@ -34,7 +34,7 @@ import io.github.nakanomk.stacklife.workspace.symbolResource
 
 @Composable
 internal fun EventDay(
-    plan: DayPlan, placement: TimeGridPlacement, model: WorkspaceViewModel, editTray: (String) -> Unit, onEdit: (AgendaOccurrence) -> Unit, openCourse: (ScheduledCourse) -> Unit, onMore: (TimeGridPlacement.Overflow) -> Unit, onAdd: () -> Unit,
+    plan: DayPlan, placement: TimeGridPlacement, model: WorkspaceViewModel, editTray: (TrayEntry) -> Unit, onEdit: (AgendaOccurrence) -> Unit, openCourse: (ScheduledCourse) -> Unit, onMore: (TimeGridPlacement.Overflow) -> Unit, onAdd: () -> Unit,
     positionNow: Boolean, revealKey: OccurrenceKey?, onPositioned: () -> Unit, top: Dp, bottom: Dp, trayOpen: Boolean, toggleTray: () -> Unit,
     pastDay: Boolean,
 ) {

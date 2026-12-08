@@ -48,6 +48,68 @@ class DailyAgendaTest {
         assertEquals(start.toInstant().toEpochMilli(),day().occurrences.single().startMillis); assertEquals(b,day().occurrences.single().taskId)
     }
 
+    @Test fun returningOneOffsIsAtomicRespectsRestoreOrderAndHasNoPartialUndo() = runBlocking {
+        val start = monday.atTime(9,0).atZone(campusZone).toOffsetDateTime()
+        store.apply(KeepRestoredFrames(false),TaskAdd(TaskInput("Left")),TaskAdd(TaskInput("Middle",ref="m")),
+            exact("@m",start,10),TaskAdd(TaskInput("Right")))
+        val initial = store.state(); val mid = initial.queue[1]
+        store.apply(ReturnScheduledTaskToTray(OccurrenceKey.Schedule(mid.id),initial.revision))
+        assertEquals(initial.queue.map { if (it.id == mid.id) it.copy(schedule=null) else it },store.state().queue)
+        for (policy in RestorePolicy.entries) {
+            val input = TaskInput("Held $policy",ref="h",steps=listOf(TaskStep("check","Ready",true)))
+            store.apply(SetRestorePolicy(policy),TaskAdd(input),exact("@h",start,20),FramePush("frame $policy",listOf("@h")))
+            val before = store.state(); val frame = before.frames.single(); val task = frame.items.single().current!!
+            val key = OccurrenceKey.Schedule(task.id)
+            val stale = store.proposal(ReturnScheduledTaskToTray(key,before.revision))
+            store.apply(TaskEdit(task.id,notes="Keep me",expectedFrameId=frame.id))
+            assertEquals(CommitFailure.STALE_PREVIEW,(store.api.commit(stale.proposalId) as CommitResult.Rejected).code)
+            assertEquals(task.schedule,store.state().frames.single().items.single().current!!.schedule)
+            store.apply(SetOccurrenceCompletion(key,true))
+            val done = store.state(); assertTrue(store.api.preview(listOf(ReturnScheduledTaskToTray(key,done.revision))) is PreviewResult.Rejected)
+            val p = store.proposal(SetOccurrenceCompletion(key,false,done.revision),ReturnScheduledTaskToTray(key,done.revision))
+            val receipt = store.api.commit(p.proposalId) as CommitResult.Applied
+            assertNull(receipt.expiresAtElapsed); assertTrue(store.api.applyWorkspaceReceipt(receipt.requestId,WorkspaceReceiptAction.UNDO) is CommitResult.Rejected)
+            val after = store.state(); val restored = task.copy(notes="Keep me",schedule=null)
+            assertTrue(after.frames.isEmpty()); assertEquals(if (policy == RestorePolicy.APPEND) before.queue + restored else listOf(restored) + before.queue,after.queue)
+            assertTrue(day().occurrences.none { it.taskId == task.id })
+        }
+    }
+
+    @Test fun holdingOriginalKeysSurvivesRestartMidnightReopenAndSeriesScopeEdits() = runBlocking {
+        val first = monday.toEpochDay(); val p = SchedulePattern.Series(listOf(SeriesSegment(first,10*60,campusZone.id,30)))
+        store.apply(TaskAdd(TaskInput("Repeat",ref="t")),SetSchedule("@t",p),FramePush("Held",listOf("@t")))
+        val frame = store.state().frames.single(); val id = frame.items.single().taskId
+        fun key(offset: Int) = OccurrenceKey.Schedule(id,first+offset)
+        suspend fun view(n: Int) = store.api.observe(PlannerQuery.Occurrence(key(n),campusZone)).first() as OccurrenceView
+        val at = monday.plusDays(4).atTime(23,58).atZone(campusZone).toInstant().toEpochMilli(); val moved = ExactInterval(at,at+234_567)
+        store.apply(SetOccurrenceOverride(key(0),EditScope.THIS,OccurrenceEdit.MoveThis(moved)))
+        val original = view(0).occurrence!!; val revision = day().revision
+        store.apply(ReturnScheduledTaskToTray(key(3),revision),ReturnScheduledTaskToTray(key(0),revision))
+        store.reopen()
+        val held = day(monday.plusWeeks(1)).pendingOccurrences
+        assertEquals(listOf(key(0),key(3)),held.map { it.key }); assertTrue(held.all { it.owner == Owner.FRAME && !it.completed })
+        assertEquals(moved,held.first().previous); assertEquals(held.first(),view(0).pending); assertNull(view(0).occurrence)
+        assertTrue(day(monday.plusDays(4)).occurrences.none { it.key == key(0) })
+        val next = store.api.observe(PlannerQuery.Upcoming(at-1,campusZone,limit=6)).first() as UpcomingPage
+        assertTrue(next.occurrences.none { it.key == key(0) || it.key == key(3) })
+        for (scope in listOf(EditScope.ALL,EditScope.FOLLOWING)) assertTrue(store.api.preview(listOf(SetOccurrenceOverride(key(0),scope))) is PreviewResult.Rejected)
+        store.apply(SetOccurrenceCompletion(key(0),true)); assertTrue(view(0).pending!!.completed); assertEquals(listOf(key(3)),day().pendingOccurrences.map { it.key })
+        store.apply(SetOccurrenceCompletion(key(0),false),TaskFinish(id)); assertTrue(day().pendingOccurrences.isEmpty())
+        store.apply(TaskReopen(id,day().revision))
+        val restored = day().pendingOccurrences
+        assertEquals(held.map { it.key to it.previous },restored.map { it.key to it.previous }); assertTrue(restored.all { !it.completed && it.owner == Owner.FRAME })
+        store.apply(SetOccurrenceOverride(key(1),EditScope.ALL)); assertTrue(day().pendingOccurrences.isEmpty())
+        store.apply(SetSchedule(id,p)); assertEquals(held.map { it.key },day().pendingOccurrences.map { it.key })
+        store.apply(SetOccurrenceOverride(key(2),EditScope.FOLLOWING)); assertEquals(listOf(key(0)),day().pendingOccurrences.map { it.key })
+        assertNull(view(3).occurrence); assertNull(view(3).pending)
+        store.apply(SetOccurrenceOverride(key(0),EditScope.THIS,OccurrenceEdit.MoveThis(moved)))
+        val back = view(0).occurrence!!; assertEquals(original.key,back.key); assertEquals(original.startMillis,back.startMillis); assertEquals(original.endMillis,back.endMillis)
+        assertTrue(back.version > held.first().version); assertEquals(Owner.FRAME,back.owner)
+        store.apply(ReturnScheduledTaskToTray(key(0),day().revision),SetOccurrenceOverride(key(0),EditScope.THIS)); assertNull(view(0).pending); assertNull(view(0).occurrence)
+        store.apply(ReturnScheduledTaskToTray(key(1),day().revision),SetSchedule(id,null)); assertTrue(day().pendingOccurrences.isEmpty()); assertNull(view(1).pending)
+        assertEquals(id,store.state().frames.single().items.single().current!!.id)
+    }
+
     private fun role(kind: RoutineKind, minute: Int) = SetSchedule(kind.scheduleId,
         SchedulePattern.Series(listOf(SeriesSegment(LocalDate.of(1,1,1).toEpochDay(),minute,null,0))))
     @Test fun courseAndWakeAtSameTimeCheckOffIndependentlyAndTheNextWeekRemainsOpen() = runBlocking {

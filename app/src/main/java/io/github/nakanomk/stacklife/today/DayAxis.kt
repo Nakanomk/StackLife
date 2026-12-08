@@ -135,7 +135,7 @@ private fun EventRail(
 ) {
     val source = entry.dragSource()
     // A clipped continuation has no endpoint here. Its full interval is still editable by tapping the title.
-    val resizable = entry.takeIf { source != null && !it.point && it.endMillis <= drag.scale.day.endMillis }
+    val resizable = entry.takeIf { source != null && !it.completed && !it.point && it.endMillis <= drag.scale.day.endMillis }
     val selected = resizable != null && resizable.uiId == selectedId
     val colors = MaterialTheme.colorScheme
     val ink = when {
@@ -202,8 +202,8 @@ private fun DrawScope.drawEndKnob(x: Float, endY: Float, ink: Color, centerColor
 }
 
 private val AgendaOccurrence.uiId: String get() = (key as? OccurrenceKey.Schedule)?.takeIf { it.originalDay == null }?.scheduleId ?: stableKey
-private fun AgendaOccurrence.dragSource() = (key as? OccurrenceKey.Schedule)?.takeIf { editable && !completed }?.let {
-    SlotSource(it, endMillis - startMillis, startMillis)
+private fun AgendaOccurrence.dragSource() = (key as? OccurrenceKey.Schedule)?.takeIf { editable && (!completed || taskId != null) }?.let {
+    SlotSource(it, endMillis - startMillis, startMillis, owner.takeIf { taskId != null }, completed)
 }
 
 @Composable
@@ -276,6 +276,14 @@ private val dropSnapSpec = tween<Rect>(durationMillis = 100)
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun DropPreview(drag: AxisDrag, gutter: Dp) {
+    drag.traySource?.let { source ->
+        Surface(Modifier.fillMaxWidth().padding(start = gutter, end = 4.dp, top = 2.dp).testTag("drop-tray"),
+            color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.medium) {
+            val action = returnLabel(source.key, source.owner, source.completed)
+            Text(uiText("Release: $action", "松手${action}"), Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelLarge)
+        }
+        return
+    }
     val slot = drag.candidate ?: return
     val checked = drag.checked?.takeIf { it.slot == slot }
     val (start, end) = slot.interval

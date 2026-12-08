@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="courses_add">Add class</string>
-    <string name="courses_assigned_term">Class term</string>
     <string name="courses_assistant_hint">If you set up the assistant, you can describe your classes and times, then review its proposed changes.</string>
     <string name="courses_back">Back</string>
     <string name="courses_back_to_review">Back to review</string>
@@ -20,13 +19,9 @@
     <string name="courses_import_web">Import from the school website</string>
     <string name="courses_import_file">Import from a file (HUB JSON)</string>
     <string name="courses_choose_weeks">Select class weeks</string>
-    <string name="courses_class_info">Class details</string>
     <string name="courses_class_name">Class name</string>
     <string name="courses_class_time">Class times</string>
-    <string name="courses_class_weeks">Class weeks</string>
     <string name="courses_close">Close</string>
-    <string name="courses_confirm_calendar">Confirm term and bell schedule</string>
-    <string name="courses_confirm_calendar_hint">Class times use Asia/Shanghai. Check the suggested first week against your academic calendar.</string>
     <string name="courses_confirm_import">Confirm import</string>
     <string name="courses_confirm_import_diff">Review import changes</string>
     <string name="courses_confirm_remove">Confirm removal</string>
@@ -36,11 +31,8 @@
     <string name="courses_correct_entry">Correct course entry</string>
     <string name="courses_database_diff">Changes and time conflicts</string>
     <string name="courses_date_pattern">EEE, MMM d</string>
-    <string name="courses_different_locations">Same course name, different locations</string>
     <string name="courses_edit">Edit class</string>
-    <string name="courses_edit_term">Edit term settings</string>
     <string name="courses_empty_timetable_hint">Add a class and set up your term, or import your school timetable. Classes also appear in your daily schedule.</string>
-    <string name="courses_enter_weeks_first">Enter the number of weeks first</string>
     <string name="courses_even_weeks">Even weeks</string>
     <string name="courses_exclude">Exclude entry</string>
     <string name="courses_excluded">Entry excluded</string>
@@ -65,17 +57,13 @@
     <string name="courses_next_week">Next week</string>
     <string name="courses_no_classes_day">No classes on this day</string>
     <string name="courses_no_classes_week">No classes this week</string>
-    <string name="courses_no_location">No location provided</string>
-    <string name="courses_no_name">No course name</string>
     <string name="courses_no_room">Room not provided</string>
     <string name="courses_no_timetable">No timetable yet</string>
     <string name="courses_odd_weeks">Odd weeks</string>
-    <string name="courses_ok">Done</string>
     <string name="courses_open_auth">Open verification app</string>
     <string name="courses_open_day">View classes for this day</string>
     <string name="courses_optional_room">Location (optional)</string>
     <string name="courses_options">Timetable options</string>
-    <string name="courses_period">Period %1$d</string>
     <string name="courses_periods">Periods</string>
     <string name="courses_preview">Preview</string>
     <string name="courses_preview_again">Preview again</string>
@@ -89,16 +77,12 @@
     <string name="courses_review_entries">Confirm term and review entries</string>
     <string name="courses_review_source">Review source entries</string>
     <string name="courses_room">Room: %1$s</string>
-    <string name="courses_room_list">%1$s: %2$s</string>
     <string name="courses_sample_design">Design basics</string>
     <string name="courses_sample_physics">Physics</string>
-    <string name="courses_save_class">Save class</string>
     <string name="courses_save_correction">Save correction</string>
     <string name="courses_saving_import">Saving confirmed timetable…</string>
     <string name="courses_select_all">Select all</string>
     <string name="courses_summer">Summer</string>
-    <string name="courses_term">Term</string>
-    <string name="courses_term_setup_hint">Enter your academic calendar. Class dates use the first Monday and number of weeks; class times use Beijing time.</string>
     <string name="courses_tile_conflict">, time conflicts: %1$s</string>
     <string name="courses_tile_description">%1$s, %2$s, %3$s, %4$s</string>
     <string name="courses_unchanged">The timetable is unchanged. Nothing will be added or removed.</string>
@@ -112,7 +96,6 @@
     <string name="courses_week_hint">Week one (KS) suggestions: %1$s</string>
     <string name="courses_week_number">Week number</string>
     <string name="courses_weekday">Day of week</string>
-    <string name="courses_weeks_count">Selected weeks: %1$d</string>
     <string name="courses_weeks_list">Weeks: %1$s</string>
     <string name="courses_winter">Winter</string>
     <string name="courses_go_current_week">Go to this week</string>

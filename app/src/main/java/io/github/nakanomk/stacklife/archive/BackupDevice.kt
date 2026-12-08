@@ -98,8 +98,9 @@ internal class BackupDevice(private val context: Context, private val dao: Backu
         try { block(snapshot) } finally { snapshot.connection?.fill(0) }
     }
 
-    fun read(preferences: ByteArray?, connection: ByteArray?, version: Int = 2): IncomingDevice {
+    fun read(preferences: ByteArray?, connection: ByteArray?, version: Int = 3): IncomingDevice {
         val prefs = preferences?.let { if (version == 1) decodeMember<LegacyDevicePreferences>(it, archiveJson).current() else decodeMember<DevicePreferences>(it, archiveJson) }
+        require(version >= 3 || prefs?.widgets.orEmpty().none { it.kind == io.github.nakanomk.stacklife.widget.WidgetKind.TIP })
         val provider = connection?.let { decodeMember<ProviderMember>(it, providerJson) }
         try {
             provider?.profile?.verified()?.let { profile -> provider.key?.let { ServiceConnection(profile, it) } }

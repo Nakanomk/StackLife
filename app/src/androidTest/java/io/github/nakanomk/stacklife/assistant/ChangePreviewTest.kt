@@ -33,7 +33,8 @@ class ChangePreviewTest {
                     GraphEdit.AddEdge("@a", "@b"))))
             assertTrue(store.api.commit(setup.proposalId) is CommitResult.Applied)
             val ids = setup.refs
-            val ready = store.proposal(TaskEdit(ids.getValue("t"), title = "intermediate"), TaskEdit(ids.getValue("t"), title = "Reviewed", notes = "# Final note"),
+            val ready = store.proposal(TaskEdit(ids.getValue("t"), title = "intermediate"),
+                TaskEdit(ids.getValue("t"), title = "Reviewed", notes = "# Final note", steps = listOf(TaskStep("verify","核对步骤",true))),
                 GraphPatch(ids.getValue("g"), listOf(GraphEdit.RemoveEdge(ids.getValue("a"), ids.getValue("b")), GraphEdit.MoveNode(ids.getValue("b"), 390f, 125f))))
             assertEquals(2, ready.changes.size)
             val json = Json.encodeToString(ChatEvent(ProposalStatus.PROPOSED, ready.changes))
@@ -63,6 +64,8 @@ class ChangePreviewTest {
             } finally { bitmap.recycle() }
         }
         ui.onNodeWithTag("changes").performScrollToNode(hasText("Final note")); ui.onNodeWithText("Final note").assertIsDisplayed()
+        ui.onNodeWithTag("changes").performScrollToNode(hasTestTag("step:verify"))
+        ui.onNodeWithTag("step:verify").assertIsOn().assert(hasContentDescription("第1步，共1步，核对步骤")).assertHasNoClickAction()
         ui.onNodeWithTag("assistant-apply").assertDoesNotExist()
     }
 }

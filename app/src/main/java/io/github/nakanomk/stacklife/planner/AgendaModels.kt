@@ -46,6 +46,11 @@ sealed interface OccurrenceEdit {
     data object Cancel : OccurrenceEdit
 }
 
+
+data class PendingOccurrence(val key: OccurrenceKey.Schedule, val title: String, val notes: String,
+    val owner: Owner, val icon: TaskIcon, val previous: ExactInterval, val completed: Boolean, val version: Long) {
+    init { require(key.originalDay != null) }
+}
 enum class EditScope { THIS, FOLLOWING, ALL }
 
 /** Local read result. No raw note or course identity is automatically authorized for a provider. */

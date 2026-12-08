@@ -135,6 +135,7 @@ internal fun ReminderRulesEditor(model: WorkspaceViewModel, subject: ReminderSub
 @Composable
 internal fun ReminderRuleFields(policy: ReminderPolicy, allowInherit: Boolean, allowAbsolute: Boolean, enabled: Boolean = true,
     title: String? = stringResource(R.string.reminder_rules), inheritLabel: String = stringResource(R.string.reminder_inherit),
+    inheritedRules: List<ReminderRule>? = null,
     onChange: (ReminderPolicy) -> Unit) {
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     Column {
@@ -142,17 +143,21 @@ internal fun ReminderRuleFields(policy: ReminderPolicy, allowInherit: Boolean, a
         if (allowInherit) CheckRow(inheritLabel, policy.inherit, enabled = enabled) {
             editing = null; onChange(ReminderPolicy(!policy.inherit, emptyList()))
         }
-        if (!policy.inherit) {
-            if (policy.rules.isEmpty()) Text(stringResource(R.string.reminder_no_rules), style = MaterialTheme.typography.bodyMedium)
-            for (rule in policy.rules) key(rule.id) { PreferenceRow(ReminderRuleLabel(rule.time), enabled = enabled) { editing = rule.id } }
+        // Editing a displayed default creates an override only on dialog confirmation.
+        val displayed = if (policy.inherit) inheritedRules else policy.rules
+        if (displayed != null) {
+            if (displayed.isEmpty()) Text(stringResource(R.string.reminder_no_rules), style = MaterialTheme.typography.bodyLarge)
+            for (rule in displayed) key(rule.id) { PreferenceRow(ReminderRuleLabel(rule.time), enabled = enabled) { editing = rule.id } }
             TextButton(onClick = { editing = UUID.randomUUID().toString() }, enabled = enabled) { Text(stringResource(R.string.reminder_add)) }
             editing?.let { id -> key(id) {
-                val old = policy.rules.firstOrNull { it.id == id }
-                RuleDialog(old, allowAbsolute, policy.rules, { editing = null }, remove = {
-                    onChange(policy.copy(rules = policy.rules.filterNot { it.id == id })); editing = null
+                val old = displayed.firstOrNull { it.id == id }
+                RuleDialog(old, allowAbsolute, displayed, { editing = null }, remove = {
+                    onChange(ReminderPolicy(false, displayed.filterNot { it.id == id })); editing = null
                 }) { time ->
-                    val rule = ReminderRule(id, time)
-                    onChange(policy.copy(rules = if (old == null) policy.rules + rule else policy.rules.map { if (it.id == id) rule else it }))
+                    if (old?.time != time) {
+                        val rule = ReminderRule(id, time)
+                        onChange(ReminderPolicy(false, if (old == null) displayed + rule else displayed.map { if (it.id == id) rule else it }))
+                    }
                     editing = null
                 }
             } }

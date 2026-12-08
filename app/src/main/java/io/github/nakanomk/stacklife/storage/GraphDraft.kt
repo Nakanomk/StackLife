@@ -9,11 +9,13 @@ import io.github.nakanomk.stacklife.planner.LinkedSource
 import io.github.nakanomk.stacklife.planner.LinkState
 import io.github.nakanomk.stacklife.planner.GraphNode
 import io.github.nakanomk.stacklife.planner.GraphSnapshot
-import io.github.nakanomk.stacklife.planner.GraphSummary
 import io.github.nakanomk.stacklife.planner.PlannerChange
 import io.github.nakanomk.stacklife.planner.SchedulePattern
 import io.github.nakanomk.stacklife.planner.storageKey
 import io.github.nakanomk.stacklife.planner.TaskIcon
+import io.github.nakanomk.stacklife.planner.TaskStep
+import io.github.nakanomk.stacklife.planner.stepsJson
+import io.github.nakanomk.stacklife.planner.validatedSteps
 
 internal class GraphWrites(
     private val id: String, private val remove: Boolean, private val graph: GraphRow?,
@@ -34,11 +36,12 @@ internal class GraphWrites(
 }
 
 /** One overlay per addressed graph. Renames need no nodes; moves need no edges or DAG. */
-internal class GraphDraft(private val dao: GraphDao, val id: String, private val original: GraphSummary?, title: String,
+internal class GraphDraft(private val dao: GraphDao, val id: String, private val original: GraphRow?, title: String, order: Long,
     private val source: (GraphLink) -> LinkedSource?, private val editSource: (GraphLink, GraphEdit.EditNode) -> Unit,
     private val completeSource: (GraphLink, Boolean) -> Unit, private val originalSource: (GraphLink) -> LinkedSource?) {
     var title: String? = graphTitle(title)
         private set
+    var displayOrder: Long = order
     private val initialNodes by lazy(LazyThreadSafetyMode.NONE) { if (original == null) emptyList() else dao.nodes(id) }
     private val initialEdges by lazy(LazyThreadSafetyMode.NONE) { if (original == null) emptyList() else dao.edges(id) }
     private val nodes by lazy(LazyThreadSafetyMode.NONE) { initialNodes.associateByTo(LinkedHashMap()) { it.id } }
@@ -54,14 +57,14 @@ internal class GraphDraft(private val dao: GraphDao, val id: String, private val
         when (edit) {
             is GraphEdit.Rename -> title = graphTitle(edit.title)
             is GraphEdit.AddNode -> {
-                add(newNodeId(edit.ref), nodeTitle(edit.title, edit.minutes), edit.notes, edit.minutes, edit.x, edit.y, null, edit.icon)
+                add(newNodeId(edit.ref), nodeTitle(edit.title, edit.minutes), edit.notes, edit.minutes, edit.x, edit.y, null, edit.icon, edit.steps.validatedSteps(template = true))
             }
             is GraphEdit.LinkExisting -> {
                 val selected = requireSource(edit.link)
                 validateNewLink(selected)
                 if (!links.add(edit.link)) throw InvalidCommand(uiText({ "“${selected.title}” is already linked to this graph." },
                     { "「${selected.title}」已链接到此图。" }))
-                add(newNodeId(edit.ref), selected.title, selected.notes, selected.minutes, edit.x, edit.y, edit.link, selected.icon)
+                add(newNodeId(edit.ref), selected.title, selected.notes, selected.minutes, edit.x, edit.y, edit.link, selected.icon, selected.steps)
             }
             is GraphEdit.SetLinkedCompletion -> {
                 val old = node(resolveNode(edit.nodeId))
@@ -72,11 +75,13 @@ internal class GraphDraft(private val dao: GraphDao, val id: String, private val
             }
             is GraphEdit.EditNode -> {
                 val old = node(resolveNode(edit.nodeId))
-                if (edit.title == null && edit.notes == null && edit.minutes == null && edit.icon == null) throw InvalidCommand(uiText("Select a node field to edit.", "请选择需要修改的节点字段。"))
+                if (edit.title == null && edit.notes == null && edit.minutes == null && edit.icon == null && edit.steps == null) throw InvalidCommand(uiText("Select a node field to edit.", "请选择需要修改的节点字段。"))
                 if (old.link == null) {
                     val minutes = edit.minutes ?: old.minutes
-                    put(old.copy(title = nodeTitle(edit.title ?: old.title, minutes), notes = edit.notes ?: old.notes, minutes = minutes, icon = edit.icon ?: old.icon))
+                    put(old.copy(title = nodeTitle(edit.title ?: old.title, minutes), notes = edit.notes ?: old.notes, minutes = minutes,
+                        icon = edit.icon ?: old.icon, steps = edit.steps?.validatedSteps(template = true) ?: old.steps))
                 } else {
+                    if (edit.steps != null) throw InvalidCommand(uiText("Edit the steps on the original task.", "请在来源任务中编辑步骤。"))
                     val selected = requireSource(old.link, old.title)
                     if (selected.state.system) throw InvalidCommand(uiText("System routine fields cannot be edited as task fields.", "系统作息不能当作任务修改字段。"))
                     put(old)
@@ -114,12 +119,12 @@ internal class GraphDraft(private val dao: GraphDao, val id: String, private val
             throw InvalidCommand(uiText("Select a specific date of this daily event.", "请选择该每日事件的具体日期。"))
     }
 
-    private fun add(id: String, label: String, notes: String, minutes: Int, x: Float, y: Float, link: GraphLink?, icon: TaskIcon) {
+    private fun add(id: String, label: String, notes: String, minutes: Int, x: Float, y: Float, link: GraphLink?, icon: TaskIcon, steps: List<TaskStep>) {
         checkPosition(x, y)
         val last = lastOrder ?: (nodes.values.maxOfOrNull { it.creationOrder } ?: -1L)
         if (last == Long.MAX_VALUE) throw InvalidCommand(uiText("The graph has run out of node creation numbers.", "流程图的节点创建序号已用尽。"))
         lastOrder = last + 1
-        put(GraphNode(id, label, notes, minutes, last + 1, x, y, link = link, icon = icon))
+        put(GraphNode(id, label, notes, minutes, last + 1, x, y, link = link, icon = icon, steps = steps))
         if (topology.isInitialized()) topology.value.addNode(id)
     }
 
@@ -148,8 +153,9 @@ internal class GraphDraft(private val dao: GraphDao, val id: String, private val
             changes.add(PlannerChange(id, GraphSnapshot(original.title, initialNodes.map { it.resolved(originalSource) }, initialEdges), null))
             return GraphWrites(id, remove = true, graph = null)
         }
-        val graph = if (oldTitle == next) null else GraphRow(id, next)
-        if (graph == null && before.isEmpty() && edgeChanges.isEmpty()) return null
+        val graph = if (original?.displayOrder == displayOrder && oldTitle == next) null else GraphRow(id, next, displayOrder)
+        if (oldTitle == next && before.isEmpty() && edgeChanges.isEmpty())
+            return graph?.let { GraphWrites(id, false, it) }
         val writes = ArrayList<GraphNodeRow>()
         val deletes = before.keys.filter { it !in nodes && before[it] != null }
         val finalNodes = nodes.values.map { node ->
@@ -159,10 +165,10 @@ internal class GraphDraft(private val dao: GraphDao, val id: String, private val
                 if (touched && old == null) requireSource(link, node.title).also(::validateNewLink) else source(link)
             }
             val projected = node.project(live)
-            if (touched && (old != node || node.title != projected.title || node.notes != projected.notes || node.minutes != projected.minutes || node.icon != projected.icon)) {
+            if (touched && (old != node || node.title != projected.title || node.notes != projected.notes || node.minutes != projected.minutes || node.icon != projected.icon || node.steps != projected.steps)) {
                 val taskId = if (live == null && node.link != null && old != null) dao.linkedTaskId(id, node.id) else live?.taskId
                 writes.add(GraphNodeRow(id, node.id, projected.title, projected.notes, projected.minutes, node.creationOrder,
-                    node.x, node.y, node.link?.storageKey(), taskId, projected.icon))
+                    node.x, node.y, node.link?.storageKey(), taskId, projected.icon, projected.steps.stepsJson()))
             }
             projected
         }
@@ -182,8 +188,8 @@ internal class GraphDraft(private val dao: GraphDao, val id: String, private val
         }
         val previous = original?.let { GraphSnapshot(it.title, initialNodes.map { n -> n.resolved(originalSource) }, initialEdges) }
         val updated = GraphSnapshot(next, finalNodes, edges)
-        if (previous == updated) return null
-        changes.add(PlannerChange(id, previous, updated))
+        if (previous == updated && graph == null) return null
+        if (previous != updated) changes.add(PlannerChange(id, previous, updated))
         return GraphWrites(id, false, graph, writes, deletes, addedEdges, removedEdges)
     }
 
@@ -200,7 +206,7 @@ internal class GraphDraft(private val dao: GraphDao, val id: String, private val
 }
 
 private fun GraphNode.withSource(live: LinkedSource): GraphNode =
-    copy(title = live.title, notes = live.notes, minutes = live.minutes, linkState = live.state, icon = live.icon)
+    copy(title = live.title, notes = live.notes, minutes = live.minutes, linkState = live.state, icon = live.icon, steps = live.steps)
 
 private fun GraphNode.project(live: LinkedSource?): GraphNode = when {
     link == null -> this

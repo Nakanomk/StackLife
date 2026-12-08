@@ -35,7 +35,7 @@
     <string name="about_help_countdowns">记住一个日期</string>
     <string name="about_help_countdowns_body">选择一个公历日期，按当地日期倒数或累计天数。倒数日不占用时间，也不会自动提醒。\n\n如不想在底栏显示某个页面，可以在「设置 → 布局」中隐藏。之后仍可从「设置 → 功能入口」打开，数据不会丢失。</string>
     <string name="about_help_assistant">核对助理提出的更改</string>
-    <string name="about_help_assistant_body">不配置模型也能手动安排日程。要对话，先在设置中填写服务地址和密钥。点「发送」才会联系服务；分享其他页面或笔记需要授权。\n\n先核对助理提出的更改，再决定是否应用。只查看提案不会改动日程。</string>
+    <string name="about_help_assistant_body">不配置模型也能手动安排日程。设置服务后，点「发送」才会联系它。助理默认可按需查询全部日程数据，包括笔记、步骤和精力摘要；发送前可在「调整数据范围」中收窄或关闭读取。\n\n先核对助理提出的更改，再决定是否应用。只查看提案不会改动日程。</string>
     <string name="about_frames">前台绘帧测量</string>
     <string name="about_frames_intro">开始后可滚动或使用其他 StackLife 页面，再回到此处停止。离开前台会自动结束，重新开始会替换上一份报告。只测量主窗口的绘帧耗时，不采集屏幕内容，也不代表屏幕显示帧率。</string>
     <string name="about_no_capture">本次进程还没有测量记录。</string>

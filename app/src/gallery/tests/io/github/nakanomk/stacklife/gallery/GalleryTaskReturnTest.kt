@@ -195,7 +195,7 @@ class GalleryTaskReturnTest {
         ui.onNodeWithTag("example:motion-stack").performClick()
         ui.onNodeWithTag("frames").performScrollToKey(frame.id)
         ui.onNodeWithTag(frameTag).performClick()
-        ui.onNodeWithText(ui.activity.getString(io.github.nakanomk.stacklife.R.string.ui_restore_all)).performScrollTo().performClick()
+        ui.onNodeWithText(ui.activity.getString(io.github.nakanomk.stacklife.R.string.ui_restore_all)).assertIsDisplayed().performClick()
         ui.waitUntil(10_000) { ui.onAllNodesWithTag("queue").fetchSemanticsNodes().isNotEmpty() &&
             ui.onAllNodesWithTag("receipt-undo").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag(frameTag).assertDoesNotExist()

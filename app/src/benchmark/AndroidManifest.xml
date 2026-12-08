@@ -7,6 +7,7 @@
         <receiver android:name=".widget.TodayWidgetProvider" tools:node="remove" />
         <receiver android:name=".widget.WeekWidgetProvider" tools:node="remove" />
         <receiver android:name=".widget.TimelineWidgetProvider" tools:node="remove" />
+        <receiver android:name=".widget.TipWidgetProvider" tools:node="remove" />
         <receiver android:name=".widget.WidgetRefreshReceiver" tools:node="remove" />
         <provider android:name=".benchmark.FixtureProvider" android:authorities="${applicationId}.fixture"
             android:exported="true" android:readPermission="android.permission.DUMP"

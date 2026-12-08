@@ -20,6 +20,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.nakanomk.stacklife.R
+import io.github.nakanomk.stacklife.transitions.ChildOwnsPageSwipeBack
 import kotlinx.coroutines.launch
 
 private class SettingHelp : NestedScrollConnection {
@@ -36,6 +37,7 @@ internal fun SettingsHelpHost(content: @Composable () -> Unit) {
     val host = remember { SettingHelp() }
     CompositionLocalProvider(LocalSettingHelp provides host) {
         Box(Modifier.nestedScroll(host), propagateMinConstraints = true) { content() }
+        if (host.dismiss != null) ChildOwnsPageSwipeBack()
         BackHandler(host.dismiss != null) { host.dismiss?.invoke() }
     }
 }

@@ -89,6 +89,15 @@ class BackupRestoreTransactionTest {
         plan.apply(revision); db.plannerDao().saveSettings((db.plannerDao().settings() ?: SettingsRow()).copy(revision=revision))
     }
 
+    @Test fun graphOrderSurvivesBackupEvenWhenItDiffersFromInsertionOrder()=runBlocking {
+        val p=source.proposal(PlannerCommand.GraphCreate("First","a"),PlannerCommand.GraphCreate("Second","b"),PlannerCommand.GraphCreate("Third","c"))
+        assertTrue(source.api.commit(p.proposalId) is CommitResult.Applied)
+        source.apply(PlannerCommand.SwapGraphs(p.refs.getValue("b"),p.refs.getValue("c"),source.state().revision))
+        apply(transfer(setOf(BackupPart.GRAPHS))); target.reopen()
+        val restored=target.api.observe(PlannerQuery.Graphs).first() as GraphList
+        assertEquals(listOf("Second","Third","First"),restored.graphs.map { it.title })
+    }
+
     @Test fun fullRoundTripReopensWithOriginalOccurrenceOrderSnapshotsAndChatFiles()=runBlocking {
         fixture(); val data=transfer(all); assertEquals(setOf(photo),data.files.backgrounds); assertEquals(setOf(image,doc),data.files.attachments.keys)
         target.db.withTransaction { target.db.alarmDao().acknowledge(ReminderReceiptRow(repeatKey.storageKey(),"keep",moved,DeliveryStatus.DISMISSED)) }
@@ -119,6 +128,78 @@ class BackupRestoreTransactionTest {
         assertEquals(newPhoto,(savedEvent.changes.first().before as AppearanceSnapshot).value.background.imageId); assertEquals(newPhoto,(savedEvent.changes.last().after as CountdownSnapshot).value.backgroundId)
         assertEquals(emptyList<String>(),preview(data,mapOf(photo to newPhoto),mapOf(doc to newDoc)).conflicts)
         assertTrue(preview(data,mapOf(photo to newPhoto),mapOf(doc to newDoc)).counts.values.all { it==BackupCounts() })
+    }
+
+    @Test fun partialEnergyRestoreKeepsSourceLabelsSeparateFromFrozenCompletionHistory() = runBlocking {
+        val steps = listOf(TaskStep("a","Collect notes",true),TaskStep("b","Review"))
+        val revision = source.state().revision
+        val labels = EnergySettings(true,7.5)
+        val setup = source.proposal(PlannerCommand.SetEnergySettings(labels,revision),
+            PlannerCommand.TaskAdd(TaskInput("Daily",ref="s",steps=steps)),
+            PlannerCommand.SetSchedule("@s",SchedulePattern.Series(listOf(SeriesSegment(day,600,"UTC",20)))),
+            PlannerCommand.SetEventEffort(EnergySubject.Task("@s"),EffortLevel.LIGHT,revision),
+            PlannerCommand.TaskAdd(TaskInput("Frozen",minutes=30,ref="used")),
+            PlannerCommand.SetEventEffort(EnergySubject.Task("@used"),EffortLevel.NORMAL,revision),PlannerCommand.TaskFinish("@used"))
+        assertTrue(source.api.commit(setup.proposalId) is CommitResult.Applied)
+        val key = OccurrenceKey.Schedule(setup.refs.getValue("s"),day)
+        val used = EnergySubject.Task(setup.refs.getValue("used"))
+        val rev = source.state().revision
+        source.apply(PlannerCommand.SetEventEffort(key.energySubject(),EffortLevel.HEAVY,rev),
+            PlannerCommand.ReturnScheduledTaskToTray(key,rev),PlannerCommand.GraphCreate("Held","g"),
+            PlannerCommand.GraphPatch("@g",listOf(GraphEdit.LinkExisting(GraphLink.Occurrence(key.scheduleId,day),ref="link"))),
+            PlannerCommand.GraphFrame("@g","@link","Reference"))
+        val parts = setOf(BackupPart.QUEUE,BackupPart.TODAY,BackupPart.ENERGY,BackupPart.STACK,BackupPart.GRAPHS)
+        val data = transfer(parts)
+        val onlyHistory = data.select(setOf(BackupPart.ENERGY)); apply(onlyHistory)
+        suspend fun event(s: EnergySubject) = target.api.observe(PlannerQuery.EventEnergy(s)).first() as EventEnergyView
+        val logged = requireNotNull(event(used).activeObservation)
+        assertEquals(labels,event(used).settings); assertNull(event(used).manual); assertTrue(target.state().queue.isEmpty())
+        assertTrue(preview(data.select(setOf(BackupPart.QUEUE))).conflicts.any { key.scheduleId in it })
+        apply(data.select(parts-BackupPart.ENERGY)); target.reopen()
+        assertEquals(logged,event(used).activeObservation); assertEquals(EffortLevel.NORMAL,event(used).manual)
+        val pending = (target.api.observe(PlannerQuery.Occurrence(key,ZoneOffset.UTC)).first() as OccurrenceView)
+        assertNull(pending.occurrence); assertEquals(key,pending.pending?.key); assertEquals(EffortLevel.HEAVY,event(key.energySubject()).manual)
+        assertEquals(steps,target.state().queue.single().steps)
+        val item = target.state().frames.single().items.single()
+        assertTrue(item.referenceOnly && item.pendingOccurrence); assertEquals(day,item.occurrenceDay); assertEquals(steps,item.steps)
+        val restored = target.api.observe(PlannerQuery.Source(GraphLink.Occurrence(key.scheduleId,day))).first() as SourceView
+        assertEquals(key,restored.source?.pending?.key)
+        target.apply(PlannerCommand.SetEventEffort(key.energySubject(),EffortLevel.NORMAL,target.state().revision))
+        apply(onlyHistory); assertEquals(EffortLevel.NORMAL,event(key.energySubject()).manual)
+    }
+
+    @Test fun energyLimitsRejectOneExtraRecordOrByteOnBothReadAndExport() = runBlocking {
+        val parts = setOf(BackupPart.ENERGY)
+        val date = LocalDate.now(ZoneOffset.UTC).minusDays(1).toEpochDay()
+        val rev = source.state().revision
+        source.apply(PlannerCommand.SetEnergySettings(EnergySettings(true),rev),PlannerCommand.SetDailyEnergy(date,"UTC",DailyEnergyReview(4),rev))
+        transfer(parts)
+        val size = File(dir,"energy.jsonl").length()
+        for ((rows,bytes,ok) in listOf(Triple(2,size,true),Triple(1,size,false),Triple(2,size-1,false))) {
+            val tables = BackupTables(source.db,{rows},{bytes})
+            val incoming = runCatching { tables.read(parts,dir) }
+            assertEquals(ok,incoming.isSuccess)
+            val export = runCatching { source.db.withTransaction { tables.export(parts,File(dir,"limit-$rows-$bytes")) } }
+            assertEquals(ok,export.isSuccess)
+            if (ok) assertEquals(2,incoming.getOrThrow().counts[BackupPart.ENERGY])
+            else { assertTrue(incoming.exceptionOrNull() is IllegalArgumentException); assertTrue(export.exceptionOrNull() is IllegalArgumentException) }
+        }
+    }
+
+    @Test fun versionTwoTaskKeepsLocalLearningAndRejectsVersionThreeFields() = runBlocking {
+        val rev = target.state().revision
+        target.apply(PlannerCommand.SetEnergySettings(EnergySettings(true,8.0),rev))
+        check(dir.mkdirs())
+        val part = setOf(BackupPart.QUEUE)
+        val file = File(dir,"queue.jsonl")
+        val old = """{"type":"task","id":"v2","title":"Legacy","notes":"retained","minutes":15,"owner":"QUEUE","frameId":null,"position":0,"completedFromFrame":null,"completedFromPosition":null,"icon":"TASK","scheduleDefaults":{}}"""
+        file.writeText("$old\n")
+        val tables = BackupTables(target.db)
+        apply(tables.read(part,dir,2)); target.reopen()
+        assertEquals("retained",target.state().queue.single().notes); assertTrue(target.state().queue.single().steps.isEmpty())
+        assertEquals(EnergySettings(true,8.0),(target.api.observe(PlannerQuery.EnergyPreferences).first() as EnergyPreferencesView).settings)
+        file.writeText(old.dropLast(1)+""","steps":[]}""")
+        assertTrue(runCatching { tables.read(part,dir,2) }.exceptionOrNull() is IllegalArgumentException)
     }
 
     @Test fun todayOnlyBindsToExistingFramedTaskWithoutMovingOrOverwritingText()=runBlocking {

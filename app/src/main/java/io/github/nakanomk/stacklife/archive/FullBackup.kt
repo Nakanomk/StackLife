@@ -11,7 +11,6 @@ import java.io.InputStream
 import java.io.OutputStream
 import kotlinx.coroutines.*
 
-private const val RECORD_LIMIT = 8L * 1024 * 1024
 private const val DEVICE_LIMIT = 128L * 1024
 private const val PREFERENCES = "preferences.json"
 private const val CONNECTION = "connection.json"
@@ -21,11 +20,11 @@ internal object FullBackupLayout : ArchiveLayout {
     override val type = ArchiveType.BACKUP
     override fun validCounts(counts: Map<String, Int>) = counts.isNotEmpty() && counts.all { (wire, count) ->
         val part = BackupPart.byWire[wire]
-        part != null && count in 0..(if (part == BackupPart.CONNECTION) 1 else 8192)
+        part != null && count in 0..part.recordLimit
     }
     override fun limit(name: String): Long? = when {
         name == CONNECTION || name == PREFERENCES -> DEVICE_LIMIT
-        name in records -> RECORD_LIMIT
+        name in records -> records.getValue(name).byteLimit
         (name.startsWith("photos/") || name.startsWith("attachments/")) && privatePhotoId.matches(name.substringAfter('/')) -> 32L * 1024 * 1024
         else -> null
     }
@@ -92,6 +91,7 @@ internal class FullBackup(private val planner: RoomPlannerApi, private val photo
                     else -> File(dir, "blob-${binaries.size}").also { binaries[name] = it }.outputStream()
                 } }) { context.ensureActive() }
                 val available = manifest.counts.keys.mapTo(LinkedHashSet(), BackupPart.byWire::getValue)
+                require(manifest.version >= 3 || BackupPart.ENERGY !in available)
                 val members = manifest.members.associateBy { it.name }
                 val expected = available.filter { it != BackupPart.CONNECTION }.mapTo(HashSet()) { it.record() }
                 if (BackupPart.CONNECTION in available) expected.add(CONNECTION)

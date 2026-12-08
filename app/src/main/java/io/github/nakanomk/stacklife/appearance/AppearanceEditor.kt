@@ -328,7 +328,7 @@ internal fun AppearanceEditor(saved: Appearance, group: AppearanceGroup, actions
                     AppearanceGroup.MATERIAL -> {
                         item {
                             FormGroup(frosted = true) {
-                                SectionTitle(stringResource(R.string.ui_course_preview))
+                                FormRow { SectionTitle(stringResource(R.string.ui_course_preview)) }
                                 // Paint the setting the adjacent switch already shows. Do not wait
                                 // for Room to re-emit it or start a second window wallpaper donor.
                                 CompositionLocalProvider(LocalPlannerGlassAllowed provides true, LocalAppearance provides material) {
@@ -434,22 +434,25 @@ private fun LayoutFields(d: Appearance, update: (Appearance) -> Unit) {
 private fun MaterialFields(d: Appearance, update: (Appearance) -> Unit) {
     val reason = glassUnavailableReason(d)
     FormGroup(frosted = true) {
-        SectionTitle(stringResource(R.string.ui_materials))
+        FormRow { SectionTitle(stringResource(R.string.ui_materials)) }
         SwitchRow(stringResource(R.string.ui_liquid_glass), d.glass, help = stringResource(R.string.ui_glass_surfaces)) { update(d.copy(glass = !d.glass)) }
         SwitchRow(stringResource(R.string.ui_frosted_glass), d.frostedGlass, enabled = d.glass,
             help = stringResource(R.string.ui_frosted_glass_help)) { update(d.copy(frostedGlass = !d.frostedGlass)) }
         SwitchRow(stringResource(R.string.ui_glass_navigation), d.navGlass, enabled = d.glass) { update(d.copy(navGlass = !d.navGlass)) }
         SwitchRow(stringResource(R.string.ui_glass_assistant), d.assistantGlass, enabled = d.glass) { update(d.copy(assistantGlass = !d.assistantGlass)) }
-        if (reason != null) Hint(stringResource(R.string.ui_solid_because, reason))
-        else if (!d.glass) Hint(stringResource(R.string.ui_solid_disabled))
+        if (reason != null) FormRow { Hint(stringResource(R.string.ui_solid_because, reason)) }
+        else if (!d.glass) FormRow { Hint(stringResource(R.string.ui_solid_disabled)) }
     }
 }
 
 @Composable
 private fun AccessibilityFields(d: Appearance, update: (Appearance) -> Unit) {
     FormGroup(frosted = true) {
-        SectionTitle(stringResource(R.string.ui_motion_accessibility))
+        FormRow { SectionTitle(stringResource(R.string.ui_motion_accessibility)) }
         SwitchRow(stringResource(R.string.ui_reduce_motion), d.reduceMotion) { update(d.copy(reduceMotion = !d.reduceMotion)) }
+        SwitchRow(stringResource(R.string.ui_page_swipe_back), d.fullScreenSwipeBack, enabled = !d.reduceMotion) {
+            update(d.copy(fullScreenSwipeBack = !d.fullScreenSwipeBack))
+        }
         SwitchRow(stringResource(R.string.ui_reduce_transparency), d.reduceTransparency) { update(d.copy(reduceTransparency = !d.reduceTransparency)) }
         SwitchRow(stringResource(R.string.ui_increase_contrast), d.highContrast) { update(d.copy(highContrast = !d.highContrast)) }
         SwitchRow(stringResource(R.string.ui_system_haptics), d.haptics) { update(d.copy(haptics = !d.haptics)) }

@@ -326,7 +326,8 @@ class CountdownUiTest {
         // An unsubmitted change belongs to the schedule form, not to the countdown seed.
         val unsavedDate = today.plusDays(6)
         ui.chooseDate("slot:date", unsavedDate)
-        tag("occurrence-add-countdown").performScrollTo().performClick()
+        await(hasContentDescription("更多操作")).performClick()
+        tag("occurrence-add-countdown").performClick()
         tag("countdown-name").assertTextContains("夜间交接"); tag("countdown-date").assertTextContains(moved.toString())
         ui.activityRule.scenario.recreate(); attach()
         tag("countdown-name").assertTextContains("夜间交接"); assertTrue(list().items.isEmpty())

@@ -47,6 +47,25 @@ internal class ScheduleReader(private val dao: ScheduleDao) {
         return if (!row.completed && dao.completed(row.stableKey)) row.copy(completed = true) else row
     }
 
+    private fun PendingRow.view(key: OccurrenceKey.Schedule, done: Boolean) = PendingOccurrence(key,title,notes,owner,icon,
+        requireNotNull(exception.previous()),done,maxOf(rootVersion,exception.version))
+
+    fun pending(key: OccurrenceKey.Schedule): PendingOccurrence? = key.originalDay?.let { day ->
+        dao.pending(key.scheduleId,day)?.view(key,dao.completed(key.storageKey()))
+    }
+
+    fun pendingPool(includeCompleted: Boolean = false): List<PendingOccurrence> = buildList {
+        for (batch in dao.pendingRows().chunked(900)) {
+            val keys = batch.map { OccurrenceKey.Schedule(it.exception.scheduleId,it.exception.originalDay) }
+            val ids = keys.map { it.storageKey() }
+            val marked = dao.completed(ids).toHashSet()
+            for (i in batch.indices) {
+                val done = ids[i] in marked
+                if (!done || includeCompleted) add(batch[i].view(keys[i],done))
+            }
+        }
+    }
+
     fun between(from: Long, until: Long, zone: ZoneId): List<AgendaOccurrence> {
         if (from >= until) return emptyList()
         val once = dao.once(from, until)

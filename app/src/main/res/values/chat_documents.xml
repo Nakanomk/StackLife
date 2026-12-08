@@ -1,5 +1,5 @@
 <resources>
-    <string name="chat_add_attachment">Add an attachment</string>
+    <string name="chat_message_options">Attachments and data scope</string>
     <string name="chat_pick_images">Images</string>
     <string name="chat_pick_document">Documents</string>
     <string name="chat_image_limits">Photos up to 50 MiB; five attachments total.</string>

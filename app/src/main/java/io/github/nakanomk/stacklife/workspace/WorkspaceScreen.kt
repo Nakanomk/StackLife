@@ -12,6 +12,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -103,9 +104,9 @@ internal fun WorkspaceScreen(
     val queueSelection = rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
     val position = remember(pager) { derivedStateOf { pager.currentPage + pager.currentPageOffsetFraction } }
     val hasQueue = state.queue.isNotEmpty()
-    val hasFrames = state.frames.isNotEmpty()
-    val cardsVisible by remember(position, actions, owner, hasQueue, hasFrames) { derivedStateOf {
-        actions.transfers.current?.owner == owner || (hasQueue && position.value < 1f) || (hasFrames && position.value > 0f)
+    // Even without frames, the visible stack contains its empty-state card.
+    val cardsVisible by remember(position, actions, owner, hasQueue) { derivedStateOf {
+        actions.transfers.current?.owner == owner || (hasQueue && position.value < 1f) || position.value > 0f
     } }
     RootPane(header = { RootToolbar(Destination.WORKSPACE, onSettings) {
         WorkspaceSegments(stack, { transfersTo -> actions.transfers.cancel(owner); setStack(transfersTo) }, position)
@@ -343,7 +344,7 @@ private fun QueueList(
             if (flight?.Reserve(false, task.id) == true) return@itemsIndexed
             if (selected != null) {
                 val checked = checkedIds?.contains(task.id) == true
-                FrostedCard {
+                FrostedCard(Modifier.workspaceCardOutline()) {
                     QueueCardBody(task, index, checked = checked, checkEnabled = !action.busy,
                         modifier = Modifier.toggleable(checked, enabled = !action.busy, role = Role.Checkbox) {
                             selection = ArrayList(selected.toggle(task.id))
@@ -354,7 +355,7 @@ private fun QueueList(
             ReorderableItem(reorder, key = task.id) { dragging ->
                 DetailCard(
                     source = if (dragging) null else settledSource, kind = "task", id = task.id, onDetail = onTask,
-                    modifier = shared("task:${task.id}").fillMaxWidth().testTag("task:${task.id}"),
+                    modifier = shared("task:${task.id}").fillMaxWidth().testTag("task:${task.id}").workspaceCardOutline(),
                     shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLow,
                     shadowElevation = if (dragging) 6.dp else 0.dp,
                 ) {
@@ -370,6 +371,10 @@ private fun QueueList(
         }
     }
 }
+
+@Composable
+internal fun Modifier.workspaceCardOutline(): Modifier =
+    border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
 
 /** Shared by the grounded row and the receipt overlay; only the grounded row adds controls. */
 @Composable

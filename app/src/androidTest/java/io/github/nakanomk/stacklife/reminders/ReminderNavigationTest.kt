@@ -5,6 +5,10 @@ import android.app.NotificationManager
 import android.content.Intent
 import android.graphics.Rect
 import android.os.Build
+import android.view.KeyEvent
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.RemoteViews
 import android.view.accessibility.AccessibilityNodeInfo
 import java.io.File
 import java.time.format.DateTimeFormatter
@@ -16,9 +20,22 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import io.github.nakanomk.stacklife.MainActivity
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.test.core.app.ActivityScenario
+import io.github.nakanomk.stacklife.StackLifeApp
+import io.github.nakanomk.stacklife.WorkspaceViewModel
+import io.github.nakanomk.stacklife.acceptance.WorkspaceFixture
+import org.junit.Rule
 import io.github.nakanomk.stacklife.StackLifeApplication
 import io.github.nakanomk.stacklife.planner.*
 import io.github.nakanomk.stacklife.planner.PlannerCommand.*
+import io.github.nakanomk.stacklife.widget.TipState
+import io.github.nakanomk.stacklife.widget.renderTip
+import io.github.nakanomk.stacklife.widget.widgetEvents
+import io.github.nakanomk.stacklife.widget.widgetTip
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
@@ -28,8 +45,9 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
-/** Dedicated test user only. Both launches use the PendingIntent supplied by NotificationManager. */
+/** Dedicated test user only. Launch through the production notification or RemoteViews click. */
 class ReminderNavigationTest {
+    @get:Rule val store = WorkspaceFixture()
     private val instrument = InstrumentationRegistry.getInstrumentation()
     private val app get() = instrument.targetContext.applicationContext as StackLifeApplication
 
@@ -88,6 +106,140 @@ class ReminderNavigationTest {
         assertTrue(app.planner.commit(p.proposalId) is CommitResult.Applied)
         return p.refs
     }
+    @Test fun originalReminderLocatorRejectsTheHeldSlotThenOpensItsActualMovedDay() = runBlocking {
+        val zone = ZoneId.systemDefault(); val from = LocalDate.now(zone).plusDays(2); val to = from.plusDays(4)
+        val p = store.proposal(TaskAdd(TaskInput("Held locator",ref="t")),SetSchedule("@t",SchedulePattern.Series(listOf(SeriesSegment(from.toEpochDay(),600,zone.id,10,from.toEpochDay())))))
+        assertTrue(store.api.commit(p.proposalId) is CommitResult.Applied)
+        val key = OccurrenceKey.Schedule(p.refs.getValue("t"),from.toEpochDay())
+        val cached = ReminderTarget(key,from.atTime(10,0).atZone(zone).toInstant().toEpochMilli())
+        val target = requireNotNull(Intent(Intent.ACTION_VIEW,cached.uri()).reminderTarget())
+        store.apply(ReturnScheduledTaskToTray(key,store.state().revision))
+        val automation = instrument.uiAutomation; val flags = automation.serviceInfo.flags
+        try {
+            automation.serviceInfo = automation.serviceInfo.apply { this.flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS }
+            ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+                val inbound = mutableStateOf<ReminderTarget?>(target)
+                scenario.onActivity { host -> host.setContent { StackLifeApp(viewModel { WorkspaceViewModel(store.api) },reminder=inbound.value,onReminderHandled={ inbound.value=null }) } }
+                waitFor("A stale reminder must explicitly reject the pending interval") {
+                    val tree = snapshot() ?: return@waitFor false
+                    (tree.hasText("该事件已不存在。") || tree.hasText("This event no longer exists.")) && tree.tagged("block:${key.storageKey()}") == null
+                }
+                val start = to.atTime(15,10).atZone(zone).toInstant().toEpochMilli()
+                store.apply(SetOccurrenceOverride(key,EditScope.THIS,OccurrenceEdit.MoveThis(ExactInterval(start,start+600_000))))
+                scenario.onActivity { inbound.value=target }
+                waitFor("The same original locator must show the new wall clock and actual date") {
+                    val tree = snapshot() ?: return@waitFor false
+                    val formatted = to.format(DateTimeFormatter.ofPattern(app.getString(R.string.today_full_date_pattern),AppLanguage.locale))
+                    tree.tagged("day-date")?.hasDescription(formatted) == true && tree.tagged("block:${key.storageKey()}")?.hasText("15:10") == true
+                }
+            }
+        } finally { automation.serviceInfo = automation.serviceInfo.apply { this.flags=flags } }
+    }
+
+    private inner class CachedTip(val key: OccurrenceKey.Schedule, val date: LocalDate, val zone: ZoneId, val title: String,
+        val host: ComponentActivity, val root: View, val empty: RemoteViews) {
+        var deleted = false
+        suspend fun delete() {
+            apply(listOf(TaskRemove(key.scheduleId)))
+            deleted = true
+        }
+        fun click(emptyRefresh: Boolean = false) = instrument.runOnMainSync {
+            if (emptyRefresh) empty.reapply(host, root)
+            assertTrue("RemoteViews did not dispatch its root action", root.performClick())
+        }
+        fun awaitToday(day: LocalDate) = waitFor("Today did not open on $day") {
+            val tree = snapshot() ?: return@waitFor false
+            val fullDate = day.format(DateTimeFormatter.ofPattern(app.getString(R.string.today_full_date_pattern), AppLanguage.locale))
+            tree.tagged("slot:form") == null && tree.tagged("day-date")?.hasDescription(fullDate) == true
+        }
+        fun awaitEditor(expectedTitle: String) = waitFor("TIP did not open the saved editor for $expectedTitle") {
+            snapshot()?.tagged("slot:form")?.hasText(expectedTitle) == true
+        }
+        fun awaitMissing() = waitFor("Cached TIP did not report the invalid event") {
+            val tree = snapshot() ?: return@waitFor false
+            (tree.hasText("该事件已不存在。") || tree.hasText("This event no longer exists.")) &&
+                tree.tagged("slot:form") == null
+        }
+    }
+
+    // MainActivity resolves the actual app planner. Create/remove only our uniquely named task;
+    // do not enumerate/replace its schedules or rely on being next among other installed fixtures.
+    // Use the private, empty test database for an actual empty refresh of the same host view.
+    private suspend fun withCachedTip(test: suspend CachedTip.() -> Unit) {
+        check(Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish") { "Run this navigation fixture on the isolated emulator." }
+        assertNull("The first launch must create a new MainActivity", activity())
+        val zone = ZoneId.systemDefault()
+        val date = LocalDate.now(zone).plusDays(3)
+        val day = date.toEpochDay()
+        val title = "TIP ${UUID.randomUUID().toString().take(8)}"
+        val id = apply(listOf(TaskAdd(TaskInput(title, ref = "tip")),
+            SetSchedule("@tip", SchedulePattern.Series(listOf(SeriesSegment(day, 660, zone.id, 15, day)))),
+            SetReminders(ReminderSubject.Schedule("@tip"), ReminderPolicy(false, emptyList())))).getValue("tip")
+        val key = OccurrenceKey.Schedule(id, day)
+        val automation = instrument.uiAutomation
+        val flags = automation.serviceInfo.flags
+        var cached: CachedTip? = null
+        try {
+            automation.serviceInfo = automation.serviceInfo.apply { this.flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS }
+            val occurrence = requireNotNull((app.planner.observe(PlannerQuery.Occurrence(key, zone)).first() as OccurrenceView).occurrence)
+            val now = java.time.Instant.ofEpochMilli(occurrence.startMillis).minusSeconds(60)
+            val cleared = store.api.widgetTip(now, zone)
+            assertTrue(cleared.events.isEmpty())
+            val shown = cleared.copy(events = listOf(occurrence).widgetEvents(), tip = requireNotNull(cleared.tip).copy(state = TipState.SOON))
+            ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+                scenario.onActivity { host ->
+                    val parent = FrameLayout(host)
+                    val root = renderTip(host, 701, shown, now.toEpochMilli(), 2).apply(host, parent)
+                    parent.addView(root); host.setContentView(parent)
+                    cached = CachedTip(key, date, zone, title, host, root, renderTip(host, 701, cleared, now.toEpochMilli(), 2))
+                }
+                requireNotNull(cached).test()
+            }
+        } finally {
+            try { activity()?.let { a -> instrument.runOnMainSync { a.finish() } } }
+            finally {
+                automation.serviceInfo = automation.serviceInfo.apply { this.flags = flags }
+                if (cached?.deleted != true) apply(listOf(TaskRemove(id)))
+            }
+        }
+    }
+
+    @Test fun renderedTipOpensColdThenReusesActivityOnMovedDateAndEmptyRefreshReturnsToToday() = runBlocking {
+        withCachedTip {
+            click(); awaitEditor(title)
+            val cold = requireNotNull(activity())
+            instrument.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            awaitToday(date)
+
+            val moved = date.plusDays(4)
+            val start = moved.atTime(15, 10).atZone(zone).toInstant().toEpochMilli()
+            val renamed = "$title moved"
+            apply(listOf(TaskEdit(key.scheduleId, title = renamed),
+                SetOccurrenceOverride(key, EditScope.THIS, OccurrenceEdit.MoveThis(ExactInterval(start, start + 900_000)))))
+            click() // Same RemoteViews, original occurrence key and cached start, no refresh.
+            awaitEditor(renamed)
+            assertSame(cold, activity())
+            instrument.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            awaitToday(moved)
+
+            click(emptyRefresh = true)
+            awaitToday(LocalDate.now(zone))
+            assertSame(cold, activity())
+        }
+    }
+
+    @Test fun cachedRenderedTipReportsPendingOccurrenceInsteadOfOpeningTheOldSlot() = runBlocking {
+        withCachedTip {
+            val before = app.planner.observe(PlannerQuery.Occurrence(key, zone)).first() as OccurrenceView
+            apply(listOf(ReturnScheduledTaskToTray(key, before.revision)))
+            click(); awaitMissing()
+        }
+    }
+
+    @Test fun cachedRenderedTipReportsDeletedOccurrenceInsteadOfOpeningTheOldSlot() = runBlocking {
+        withCachedTip { delete(); click(); awaitMissing() }
+    }
+
     @Test fun notificationsOpenTheirOwnDatesOnColdAndWarmActivity() = runBlocking {
         assumeTrue("Enable notifications on the dedicated test device", app.reminders.canPost())
         assertNull(activity())

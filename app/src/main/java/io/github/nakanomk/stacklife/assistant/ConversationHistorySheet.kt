@@ -48,10 +48,13 @@ internal fun ConversationHistoryPane(model: AssistantModel, fallback: AssistantP
         if (id != null && threads != null && selected == null) onThread(null)
     }
 
-        val recipient by produceState<ReadState<ServiceConnection?>>(ReadState.Loading, model, id) {
-            if (id != null) value = try { ReadState.Loaded(model.connections.load()) }
-                catch (e: CancellationException) { throw e }
-                catch (_: Exception) { ReadState.ReadFailed }
+        val epoch by model.connections.changes.collectAsStateWithLifecycle()
+        val recipient by key(model, id, epoch) {
+            produceState<ReadState<ServiceConnection?>>(ReadState.Loading) {
+                if (id != null) value = try { ReadState.Loaded(model.connections.load()) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { ReadState.ReadFailed }
+            }
         }
         val receiver = (recipient as? ReadState.Loaded)?.value
         var confirmDelete by rememberSaveable { mutableStateOf(false) }

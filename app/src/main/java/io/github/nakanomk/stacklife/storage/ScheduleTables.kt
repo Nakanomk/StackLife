@@ -34,11 +34,18 @@ internal data class SegmentFields(val fromDay: Long, val minute: Int, val zone: 
     }
 }
 
-/** Null start/end is an explicit cancellation; originalDay remains unchanged when moved. */
+/** An exception has exactly one meaning: moved interval, prior interval held in the tray, or cancelled. */
 @Entity(tableName = "agenda_exceptions", primaryKeys = ["scheduleId", "originalDay"],
     foreignKeys = [ForeignKey(entity = ScheduleRow::class, parentColumns = ["id"], childColumns = ["scheduleId"], onDelete = ForeignKey.CASCADE)],
     indices = [Index(value = ["startMillis","endMillis"]), Index(value = ["endMillis"])])
-internal data class ExceptionRow(val scheduleId: String, val originalDay: Long, val startMillis: Long?, val endMillis: Long?, val version: Long)
+internal data class ExceptionRow(val scheduleId: String, val originalDay: Long, val startMillis: Long?, val endMillis: Long?, val version: Long,
+    val pendingStartMillis: Long? = null, val pendingEndMillis: Long? = null) {
+    init {
+        require((startMillis == null) == (endMillis == null) && (pendingStartMillis == null) == (pendingEndMillis == null))
+        require(startMillis == null || pendingStartMillis == null)
+    }
+    fun previous() = pendingStartMillis?.let { ExactInterval(it, requireNotNull(pendingEndMillis)) }
+}
 
 /** Explicit canonical key. Historical completion need not have an active schedule or course row. */
 @Entity(tableName = "agenda_completions")

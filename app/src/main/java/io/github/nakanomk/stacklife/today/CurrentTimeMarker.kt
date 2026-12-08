@@ -34,7 +34,7 @@ internal fun TimeAxisRail(drag: AxisDrag, spine: Dp, cursorY: Int?, pastDay: Boo
         LocalAppearance.current.nowArrow -> cursorY ?: 0
         else -> 0
     }
-    Spacer(modifier.padding(start = spine - 1.dp).width(2.dp).layout { child, bounds ->
+    Spacer(modifier.padding(start = spine - 1.5.dp).width(3.dp).layout { child, bounds ->
         val height = (scale.height - drag.scroll.value).coerceIn(0, bounds.maxHeight)
         val line = child.measure(bounds.copy(minHeight = height, maxHeight = height))
         layout(line.width, height) { line.placeRelative(0, 0) }

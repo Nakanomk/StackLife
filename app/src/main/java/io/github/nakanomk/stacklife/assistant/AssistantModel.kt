@@ -34,6 +34,8 @@ internal data class AssistantState(
     val composerId: String? = null, val noticeLevel: NoticeLevel = NoticeLevel.INFO,
 )
 
+private const val resumedEditor = "active-history"
+
 internal class AssistantModel(private val api: PlannerApi, val connections: ConnectionStore, private val transport: ChatTransport,
     val history: ConversationHistory, val attachments: AttachmentStore, private val collectBackgrounds: (suspend () -> Unit)? = null,
     sessions: AssistantSessions? = null, private val clock: java.time.Clock = java.time.Clock.systemUTC()) : ViewModel() {
@@ -59,8 +61,25 @@ internal class AssistantModel(private val api: PlannerApi, val connections: Conn
     private var drafts by mutableStateOf(mutableMapOf<String, ChatDraft>(), androidx.compose.runtime.referentialEqualityPolicy())
     var browsingHistory by mutableStateOf(false)
     init { sessions?.register(this) }
+    private var draftEpoch = connections.changes.value
     private val connectionWatcher = viewModelScope.launch {
         connections.changes.collect { epoch ->
+            if (epoch != draftEpoch) {
+                draftEpoch = epoch
+                // Republishing identical credentials invalidates proposals but is not a new recipient.
+                val pinned = sessionConnection
+                val same = pinned != null && drafts.values.any { it.grant != Disclosure.All } && try {
+                    val loaded = connections.load()
+                    loaded != null && loaded.profile == pinned.profile && loaded.key == pinned.key
+                } catch (e: CancellationException) { throw e } catch (_: IllegalStateException) { false }
+                if (!same) {
+                    for (draft in drafts.values) if (draft.grant != Disclosure.All) {
+                        draft.grant = Disclosure.All
+                        draft.recipientChanged = true
+                    }
+                    ui = ui.copy(grant = Disclosure.All)
+                }
+            }
             if (sessionConnection != null && epoch != serviceEpoch && ui.work != AssistantWork.COMMIT &&
                 (ui.work == AssistantWork.REQUEST || ui.plan != null)) {
                 val page = ui.page
@@ -106,6 +125,35 @@ internal class AssistantModel(private val api: PlannerApi, val connections: Conn
     }
 
     fun composerLeft(id: String) = leaveDraft(id)
+
+    fun openEnergyExplanation(from: java.time.LocalDate, through: java.time.LocalDate, zone: ZoneId) {
+        if (!acceptingInput || ui.page != null || ui.work != AssistantWork.IDLE) return
+        require(through.toEpochDay() - from.toEpochDay() in 0..27)
+        clearTurn()
+        val id = "energy-explanation"
+        val draft = draft(id).also { it.clear() }
+        val page = AssistantPage.Settings
+        draft.origin = page
+        draft.energyPickerSeed = PlannerQuery.EnergyHistory(from, through, zone)
+        val question = uiText("Explain my logged and planned loads for $from to $through (${zone.id}).",
+            "请解释 $from 至 $through（${zone.id}）的计划和登记负荷。")
+        draft.field.edit { replace(0, length, question) }
+        sessionConnection = null
+        val serial = generation
+        val epoch = connections.changes.value
+        ui = AssistantState(page = page, composerId = id, grant = draft.grant, work = AssistantWork.LOADING)
+        job = viewModelScope.launch {
+            try {
+                val connection = connections.load()
+                if (serial != generation) return@launch
+                if (epoch != connections.changes.value) { fail(IllegalStateException(serviceChanged())); return@launch }
+                serviceEpoch = epoch
+                sessionConnection = connection
+                ui = ui.copy(work = AssistantWork.IDLE, profile = connection?.profile)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { if (serial == generation) fail(e) }
+        }
+    }
 
     fun submitLocal(id: String, target: () -> AssistantPage) {
         if (!acceptingInput || ui.page != null || ui.work != AssistantWork.IDLE) return
@@ -198,7 +246,12 @@ internal class AssistantModel(private val api: PlannerApi, val connections: Conn
         configurationDraft = null
         conversationId = id
         sessionConnection = recipient
-        ui = AssistantState(page = page, profile = recipient.profile, grant = drafts.getValue(key).grant, composerId = key)
+        // A history pane gets a fresh editor even if the live chat resumes this same thread again.
+        val editor = drafts.remove(key)!!
+        ui.composerId?.let { drafts[it]?.clear() }
+        drafts[resumedEditor] = editor
+        serviceEpoch = connections.changes.value
+        ui = AssistantState(page = page, profile = recipient.profile, grant = editor.grant, composerId = resumedEditor)
         send()
         return true
     }
@@ -213,6 +266,7 @@ internal class AssistantModel(private val api: PlannerApi, val connections: Conn
         val selected = editor.items.toList()
         val files = selected.map { (it.status as AttachmentPreparation.Ready).attachment }
         revokePending()
+        val grant = editor.grant.copy(extra = editor.grant.extra.toSet())
         val old = ui.copy(grant = editor.grant, reviewAgain = ui.plan != null)
         val serial = ++generation
         val expected = sessionConnection
@@ -226,13 +280,12 @@ internal class AssistantModel(private val api: PlannerApi, val connections: Conn
                 withTimeout(assistantDeadlineMillis) {
                 val connection = connections.load()
                 ensureActive()
-                if (epoch != connections.changes.value || editor.displayedServiceEpoch?.let { it != epoch } == true || expected != null &&
-                    (connection == null || connection.profile != expected.profile || connection.key != expected.key)) {
+                if (editor.recipientChanged || epoch != connections.changes.value || editor.displayedServiceEpoch?.let { it != epoch } == true ||
+                    expected != null && (connection == null || connection.profile != expected.profile || connection.key != expected.key)) {
                     conversationId = null; sessionConnection = connection; serviceEpoch = connections.changes.value
                     editor.clear()
-                    editor.grant = old.grant
                     ui = AssistantState(page = page, profile = connection?.profile, composerId = old.composerId,
-                        grant = old.grant, strictApproval = old.strictApproval,
+                        strictApproval = old.strictApproval,
                         message = serviceChanged(),
                         noticeLevel = NoticeLevel.WARNING)
                     return@withTimeout
@@ -248,9 +301,14 @@ internal class AssistantModel(private val api: PlannerApi, val connections: Conn
                     throw ChatProblem(uiText("The recipient changed. Remove the document and choose it again for this connection.",
                         "文件接收方已更改，请移除文件并为当前连接重新选择。"))
                 }
-                val policy = PlannerTools(api, page, old.grant, now)
-                val previous = if (resumeId == null) old.lines else history.observeMessages(resumeId).first()
-                val messages = withContext(Dispatchers.Default) { turnMessages(page, old.grant, previous, old.plan, prompt, now) }
+                val includePageIds = old.composerId != resumedEditor
+                val policy = PlannerTools(api, page, grant, now, includePageIds)
+                val previous = when {
+                    resumeId == null -> old.lines
+                    grant == Disclosure.All -> history.observeMessages(resumeId).first()
+                    else -> emptyList() // Prior replies may quote fields the user just excluded.
+                }
+                val messages = withContext(Dispatchers.Default) { turnMessages(page, grant, previous, old.plan, prompt, now, includePageIds) }
                 val turn = files.takeIf { it.isNotEmpty() }?.let { list ->
                     TurnAttachments(messages.lastIndex, list.map { it to attachments.file(it.id) })
                 }
@@ -369,7 +427,7 @@ internal class AssistantModel(private val api: PlannerApi, val connections: Conn
     fun refreshProposal() {
         val plan = ui.plan ?: return
         if (!ui.reviewAgain || ui.work != AssistantWork.IDLE) return
-        val tools = PlannerTools(api, ui.page ?: return, ui.grant, clock.millis())
+        val tools = PlannerTools(api, ui.page ?: return, ui.grant, clock.millis(), includePageIds = ui.composerId != resumedEditor)
         val serial = ++generation
         ui = ui.copy(work = AssistantWork.REQUEST, message = null)
         job = viewModelScope.launch {
@@ -466,11 +524,12 @@ private fun planReason(plan: AssistantPlan, previous: Int?) = buildString {
     if (previous != null) append(uiText("\nReplaces plan $previous.", "\n替代方案 $previous。"))
 }
 
-internal fun AssistantPage.contextData(nowMillis: Long) = buildJsonObject {
+internal fun AssistantPage.contextData(nowMillis: Long, includeIds: Boolean = true) = buildJsonObject {
     put("page", label)
     val zone = (this@contextData as? AssistantPage.Day)?.zone ?: ZoneId.systemDefault()
     val now = java.time.Instant.ofEpochMilli(nowMillis).atZone(zone)
     put("today", now.toLocalDate().toString()); put("now", now.toOffsetDateTime().toString()); put("zone", zone.id)
+    if (!includeIds && this@contextData !is AssistantPage.Day) return@buildJsonObject
     when (val p = this@contextData) {
         is AssistantPage.Day -> put("selectedDate", p.date.toString())
         is AssistantPage.Countdown -> put("countdownId", p.id)

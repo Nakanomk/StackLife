@@ -124,7 +124,6 @@ class CourseTimelineTest {
             override val zone = ZoneId.of("America/Vancouver")
             private val bells = (8..20).map { PeriodTime(LocalTime.of(it, 0), LocalTime.of(it, 45)) }
             override fun periods(term: TermSpec, date: LocalDate) = bells
-            override fun scheduleDescription(term: TermSpec) = "Test schedule"
         }
         val api = RoomPlannerApi(store.db, SchoolImports.calendars + (alternate to calendar))
         suspend fun save(reviewed: ReviewedTimetable) {

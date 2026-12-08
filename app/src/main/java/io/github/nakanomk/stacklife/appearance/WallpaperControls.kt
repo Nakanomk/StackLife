@@ -107,7 +107,7 @@ internal fun WallpaperControls(value: Appearance, change: (Appearance) -> Unit, 
         else -> WallpaperSource.SOLID
     }
     FormGroup(Modifier.testTag("wallpaper-card"), frosted = true) {
-        SectionTitle(stringResource(R.string.wallpaper_title))
+        FormRow { SectionTitle(stringResource(R.string.wallpaper_title)) }
         Choice(stringResource(R.string.wallpaper_target), wallpaperTargets, target,
             { it?.label ?: stringResource(R.string.wallpaper_global) }, change = chooseTarget)
         if (picker.preparing) Hint(stringResource(R.string.wallpaper_preparing)) else {

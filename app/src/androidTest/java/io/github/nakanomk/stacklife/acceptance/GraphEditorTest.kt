@@ -105,6 +105,31 @@ class GraphEditorTest {
         return await(matcher and hasAnyAncestor(hasTestTag("goal-order")))
     }
 
+    @Test fun longPressReordersGraphCardsInBothDirectionsWithoutOpeningOrChangingTheirNodes() {
+        seed()
+        val first = id("g")
+        runBlocking { store.apply(GraphCreate("读书清单"), GraphCreate("旅行")) }
+        fun list() = runBlocking { store.api.observe(PlannerQuery.Graphs).first() as GraphList }
+        val old = list().graphs.map { it.id }
+        val original = graph()
+        attach(); tag("nav:graphs").performClick()
+        tag("open-graph:$first").performTouchInput { longClick() }
+        tag("graph-move:$first:1").assertIsNotEnabled()
+        tag("graph-move:$first:-1").performClick()
+        ui.waitUntil(5_000) { list().graphs.map { it.id } == listOf(old[0], first, old[1]) }
+        tag("graph-move:$first:-1").performClick()
+        ui.waitUntil(5_000) { list().graphs.first().id == first }
+        tag("graph-move:$first:-1").assertIsNotEnabled()
+        captureGraph("card-order")
+        tag("graph-move:$first:1").performClick()
+        ui.waitUntil(5_000) { list().graphs[1].id == first }
+        ui.onNodeWithText("完成").performClick()
+        tag("open-graph:$first").performClick()
+        canvas("a").assertIsDisplayed()
+        val latest = graph()
+        assertEquals(original.nodes, latest.nodes); assertEquals(original.edges, latest.edges)
+    }
+
     @Test fun arrowWingsFollowRisingAndFallingCurvesAtTheirPaintedTip() {
         val rising = mutableStateOf(false)
         ui.setContent {
@@ -166,7 +191,11 @@ class GraphEditorTest {
         tag("graph-add").performClick()
         tag("graph-new-node").performClick()
         tag("node-title").performTextReplacement("保留的节点")
-        tag("node-notes").performClick()
+        await(hasText("添加步骤") and hasClickAction()).performScrollTo().performClick()
+        tag("graph-save").performClick()
+        assertEquals(before,graph())
+        await(hasSetTextAction() and hasText("第1步")).performTextReplacement("核对离线版本")
+        tag("node-notes").performScrollTo().performClick()
         tag("note-source").performTextReplacement("草稿中")
         ui.activityRule.scenario.recreate()
         attach()
@@ -180,6 +209,8 @@ class GraphEditorTest {
         val after = expectGraph("Save new node and its note together") { it.nodes.size == before.nodes.size + 1 }
         assertEquals(before.revision + 1, after.revision)
         assertEquals(source, after.nodes.single { it.title == "保留的节点" }.notes)
+        val step = after.nodes.single { it.title == "保留的节点" }.steps.single()
+        assertEquals("核对离线版本",step.title); assertFalse(step.checked)
         assertFalse(after.nodes.any { it.title == "取消的节点" })
         assertEquals(taskState.queue, runBlocking { store.state() }.queue)
     }

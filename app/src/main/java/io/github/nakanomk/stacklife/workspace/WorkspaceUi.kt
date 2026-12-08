@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import io.github.nakanomk.stacklife.assistant.*
@@ -171,14 +172,30 @@ internal fun EditorPage(title: String, back: () -> Unit, assistantPage: Assistan
     }
 }
 
+private val LocalGroupedForms = staticCompositionLocalOf { false }
+private val formInsets = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
+// The ink sits just below the centre of these Material rows. Shift the content up 1dp
+// without changing the card height, the horizontal alignment, or any touch target.
+private val rowCardInsets = PaddingValues(start = 14.dp, top = 3.dp, end = 14.dp, bottom = 5.dp)
+
+@Composable
+internal fun FormFrostGroup(content: @Composable () -> Unit) {
+    CardFrostGroup(enabled = true) { CompositionLocalProvider(LocalGroupedForms provides true, content = content) }
+}
+
 @Composable
 internal fun FormGroup(modifier: Modifier = Modifier, frosted: Boolean = false, provideContainerUnderlay: Boolean = false,
     content: @Composable ColumnScope.() -> Unit) {
+    val grouped = frosted && LocalGroupedForms.current
     val fields: @Composable () -> Unit = {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
+        Column(Modifier.padding(if (grouped) rowCardInsets else formInsets),
+            verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
     }
     val fill = MaterialTheme.colorScheme.surfaceContainerLow
-    if (frosted) {
+    if (grouped) {
+        FrostedCard(modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = fill,
+            provideContainerUnderlay = provideContainerUnderlay, content = fields)
+    } else if (frosted) {
         StackLifeSurface(CapsuleScene.FROST, modifier.fillMaxWidth(), solid = fill, shape = RoundedCornerShape(16.dp),
             provideContainerUnderlay = provideContainerUnderlay, content = fields)
     } else {
@@ -187,6 +204,13 @@ internal fun FormGroup(modifier: Modifier = Modifier, frosted: Boolean = false, 
             else fields()
         }
     }
+}
+
+/** Read-only content shares the optical centre of the surrounding preference and action rows. */
+@Composable
+internal fun FormRow(content: @Composable RowScope.() -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), content = content)
 }
 
 @Composable
@@ -226,12 +250,33 @@ internal fun ToolbarIcon(icon: Int, description: String, enabled: Boolean = true
 // (5893c2c80739e3759ac64ae5f232cf03a94da7f8, GPL-3.0). StackLife retains its row geometry.
 @Composable
 internal fun PreferenceRow(label: String, value: String? = null, modifier: Modifier = Modifier, enabled: Boolean = true,
-    leadingIcon: Int? = null, help: String? = null, valueMaxLines: Int = 1, labelMaxLines: Int = 2, onClick: () -> Unit) {
+    leadingIcon: Int? = null, help: String? = null, valueMaxLines: Int = 1, labelMaxLines: Int = 2,
+    fitBothLabels: Boolean = false, onClick: () -> Unit) {
     Row(modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick).heightIn(min = 52.dp)
         .padding(vertical = if (help == null) 8.dp else 2.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (leadingIcon != null) Icon(painterResource(leadingIcon), null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
         if (value == null) SettingLabel(label, help, Modifier.weight(1f), labelMaxLines)
+        else if (fitBothLabels) Layout(modifier = Modifier.weight(1f), content = {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.End)
+        }) { (title, detail), constraints ->
+            val width = constraints.maxWidth
+            val gap = 8.dp.roundToPx()
+            val titleWidth = title.maxIntrinsicWidth(Constraints.Infinity)
+            val detailWidth = detail.maxIntrinsicWidth(Constraints.Infinity)
+            val spare = width - titleWidth - detailWidth - gap
+            val inline = spare >= 0
+            val titleSlot = if (inline) titleWidth + spare / 2 else width
+            val t = title.measure(Constraints.fixedWidth(titleSlot))
+            val d = detail.measure(Constraints.fixedWidth(if (inline) width - titleSlot - gap else width))
+            val height = if (inline) maxOf(t.height, d.height) else t.height + d.height
+            layout(width, height) {
+                t.placeRelative(0, if (inline) (height - t.height) / 2 else 0)
+                d.placeRelative(width - d.width, if (inline) (height - d.height) / 2 else t.height)
+            }
+        }
         else BoxWithConstraints(Modifier.weight(1f)) {
             val valueLimit = minOf(200.dp, ((maxWidth - 8.dp) / 2).coerceAtLeast(0.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -352,12 +397,13 @@ internal fun scheduledRange(start: Long, end: Long): String {
     return "${from.format(shortDateTime)}–${to.format(if (from.toLocalDate() == to.toLocalDate()) shortClock else shortDateTime)}"
 }
 
-@Composable internal fun TaskDefaultsHint(defaults: io.github.nakanomk.stacklife.planner.TaskScheduleDefaults, inactive: Boolean) {
+@Composable internal fun TaskDefaultsInfo(defaults: io.github.nakanomk.stacklife.planner.TaskScheduleDefaults, inactive: Boolean) {
     if (defaults == io.github.nakanomk.stacklife.planner.neutralDefaults) return
-    Hint(if (inactive) uiText("Unscheduled · reminders inactive","待排，提醒未启用") else uiText("Defaults for first placement","首次安排时使用的默认值"))
-    Hint(defaults.repeat.summary())
-    val rules=defaults.reminders ?: io.github.nakanomk.stacklife.planner.initialReminderPolicy.rules
-    if (rules.isEmpty()) Hint(stringResource(R.string.reminder_no_rules)) else for (r in rules) Hint(io.github.nakanomk.stacklife.reminders.ReminderRuleLabel(r.time))
+    val rules = defaults.reminders ?: io.github.nakanomk.stacklife.planner.initialReminderPolicy.rules
+    val reminders = if (rules.isEmpty()) stringResource(R.string.reminder_no_rules)
+        else rules.map { io.github.nakanomk.stacklife.reminders.ReminderRuleLabel(it.time) }.joinToString(" · ")
+    val status = if (inactive) uiText("Unscheduled · reminders inactive", "待排，提醒未启用") else uiText("Used on first placement", "首次安排时使用")
+    SettingHeading(uiText("Scheduling defaults", "排程默认值"), "$status\n${defaults.repeat.summary()}\n$reminders")
 }
 
 internal fun scheduleText(s: ScheduleSummary): String = when (val pattern = s.pattern) {

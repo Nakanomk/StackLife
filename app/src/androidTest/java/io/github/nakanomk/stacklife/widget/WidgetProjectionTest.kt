@@ -8,11 +8,13 @@ import android.content.Intent
 import android.content.IntentSender
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.Parcel
 import android.util.SizeF
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.RemoteViews
@@ -38,10 +40,18 @@ import io.github.nakanomk.stacklife.planner.PlannerCommand.TaskAdd
 import io.github.nakanomk.stacklife.planner.PlannerQuery
 import io.github.nakanomk.stacklife.planner.TaskInput
 import io.github.nakanomk.stacklife.planner.Terms
+import io.github.nakanomk.stacklife.planner.EditScope
+import io.github.nakanomk.stacklife.planner.ExactInterval
+import io.github.nakanomk.stacklife.planner.OccurrenceEdit
+import io.github.nakanomk.stacklife.planner.RepeatRule
+import io.github.nakanomk.stacklife.planner.RepeatUnit
+import io.github.nakanomk.stacklife.planner.SchedulePattern
+import io.github.nakanomk.stacklife.planner.SeriesSegment
 import io.github.nakanomk.stacklife.reminders.reminderTarget
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -123,6 +133,182 @@ class WidgetProjectionTest {
         val outside = store.api.widgetWeek(terms, null, start.minusSeconds(7 * 86400), campusZone).week!!
         assertNull(outside.number)
         assertEquals(monday, outside.next)
+    }
+
+    @Test fun tipKeepsCourseIdentityConflictAndTeachingWeekAcrossAnEmptyWeek() = runBlocking {
+        val course = term.meeting(3, 1, "Field study", "North room", 3, 4)
+        val start = Instant.ofEpochMilli(course.startMillis)
+        store.apply(CourseImport(store.api.stageCourseImport(term, listOf(course))),
+            TaskAdd(TaskInput("Later overlapping task", ref = "t")), exact("@t", start.plusSeconds(300).atZone(campusZone).toOffsetDateTime(), 5))
+        val far = store.api.widgetTip(monday.atStartOfDay(campusZone).toInstant(), campusZone)
+        val event = far.events.single()
+        assertEquals("Field study", event.title)
+        assertEquals("North room", event.room)
+        assertEquals(3, far.tip!!.week)
+        assertTrue(far.tip!!.overlap)
+        assertEquals(TipState.NEXT, far.tip!!.state)
+        val at91 = store.api.widgetTip(start.minusSeconds(91 * 60), campusZone)
+        assertEquals(start.minusSeconds(90 * 60).toEpochMilli(), at91.nextRefresh)
+        assertEquals(TipState.NEAR, store.api.widgetTip(start.minusSeconds(90 * 60), campusZone).tip!!.state)
+        val at31 = store.api.widgetTip(start.minusSeconds(31 * 60), campusZone)
+        assertEquals(start.minusSeconds(30 * 60).toEpochMilli(), at31.nextRefresh)
+        assertEquals(TipState.SOON, store.api.widgetTip(start.minusSeconds(30 * 60), campusZone).tip!!.state)
+        val ongoing = store.api.widgetTip(start.plusSeconds(310), campusZone)
+        assertEquals(event.target, ongoing.events.single().target)
+        assertEquals(TipState.NOW, ongoing.tip!!.state)
+        store.apply(PlannerCommand.SetOccurrenceCompletion(event.target.key, true))
+        assertEquals("Later overlapping task", store.api.widgetTip(start.plusSeconds(310), campusZone).events.single().title)
+    }
+
+    @Test fun tipRetainsOvernightAndPointExpiryAndSkipsOnlySuspendedOccurrence() = runBlocking {
+        val midnight = monday.atStartOfDay(campusZone)
+        val instant = midnight.toInstant()
+        store.apply(TaskAdd(TaskInput("Carry-in", ref = "n")), exact("@n", midnight.minusMinutes(15).toOffsetDateTime(), 20),
+            TaskAdd(TaskInput("Daily point", ref = "p")), PlannerCommand.SetSchedule("@p", SchedulePattern.Series(
+                listOf(SeriesSegment(monday.toEpochDay(), 9, campusZone.id, 0, rule = RepeatRule(RepeatUnit.DAILY))))))
+        val carry = store.api.widgetTip(instant, campusZone)
+        assertEquals("Carry-in", carry.events.single().title)
+        assertEquals(instant.plusSeconds(5 * 60).toEpochMilli(), carry.nextRefresh)
+        val pointTime = instant.plusSeconds(9 * 60)
+        val point = store.api.widgetTip(pointTime, campusZone)
+        val key = point.events.single().target.key as OccurrenceKey.Schedule
+        assertEquals(monday.toEpochDay(), key.originalDay)
+        assertEquals(pointTime.toEpochMilli() + 1, point.nextRefresh)
+        val tomorrow = key.copy(originalDay = monday.plusDays(1).toEpochDay())
+        assertEquals(tomorrow, store.api.widgetTip(pointTime.plusMillis(1), campusZone).events.single().target.key)
+        store.apply(PlannerCommand.ReturnScheduledTaskToTray(key, store.state().revision))
+        assertEquals(tomorrow, store.api.widgetTip(pointTime, campusZone).events.single().target.key)
+        val moved = pointTime.plusSeconds(300).toEpochMilli()
+        store.apply(PlannerCommand.SetOccurrenceOverride(key, EditScope.THIS, OccurrenceEdit.MoveThis(ExactInterval(moved, moved))))
+        val rescheduled = store.api.widgetTip(pointTime, campusZone).events.single().target
+        assertEquals(key, rescheduled.key)
+        assertEquals(moved, rescheduled.startMillis)
+        store.apply(PlannerCommand.SetOccurrenceOverride(key, EditScope.THIS, OccurrenceEdit.Cancel))
+        assertEquals(tomorrow, store.api.widgetTip(pointTime, campusZone).events.single().target.key)
+    }
+
+    @Test fun tipChangesGreetingAtCivilBoundariesAndEmptyRefreshReplacesDetailClick() = runBlocking {
+        for ((hour, next) in listOf(0 to 5, 5 to 12, 12 to 14, 14 to 18, 18 to 22, 22 to 24)) {
+            val at = monday.atStartOfDay(campusZone).plusHours(hour.toLong()).toInstant()
+            val tip = store.api.widgetTip(at, campusZone)
+            assertTrue(tip.events.isEmpty())
+            assertEquals(monday.atStartOfDay(campusZone).plusHours(next.toLong()).toInstant().toEpochMilli(), tip.nextRefresh)
+            if (hour != 0) assertNotEquals(tip.tip!!.greeting, store.api.widgetTip(at.minusMillis(1), campusZone).tip!!.greeting)
+        }
+        val start = monday.atTime(10, 0).atZone(campusZone)
+        store.apply(TaskAdd(TaskInput("Detail target", ref = "t")), exact("@t", start.toOffsetDateTime(), 10))
+        val at = start.toInstant()
+        val data = store.api.widgetTip(at, campusZone)
+        store.apply(PlannerCommand.SetOccurrenceCompletion(data.events.single().target.key, true))
+        val cleared = store.api.widgetTip(at, campusZone)
+        assertTrue(cleared.events.isEmpty())
+        inst.runOnMainSync {
+            val scaled = context.createConfigurationContext(Configuration().apply { fontScale = 2f })
+            var clicked: IntentSender? = null
+            val launcher = object : ContextWrapper(scaled) {
+                override fun startIntentSender(intent: IntentSender, fillInIntent: Intent?, flagsMask: Int,
+                    flagsValues: Int, extraFlags: Int, options: Bundle?) { clicked = intent }
+            }
+            val options = Bundle().apply {
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 180)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 136)
+            }
+            val host = FrameLayout(launcher)
+            fun render(s: WidgetSnapshot) = widgetViews(launcher, 123, options, s, at.toEpochMilli())
+            val root = render(data).apply(launcher, host)
+            assertTrue(root.contentDescription.contains("Detail target"))
+            assertTrue(root.performClick())
+            val detail = PendingIntent.getActivity(context, WIDGET_DETAIL_REQUEST, eventIntent(context, data.events.single().target),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE)
+            assertEquals(requireNotNull(detail).intentSender, clicked)
+            render(cleared).reapply(launcher, root)
+            assertFalse(root.contentDescription.contains("Detail target"))
+            clicked = null
+            assertTrue(root.performClick())
+            val today = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW).setData(android.net.Uri.parse("stacklife://today"))
+            val empty = PendingIntent.getActivity(context, WIDGET_DETAIL_REQUEST, today, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE)
+            assertEquals(requireNotNull(empty).intentSender, clicked)
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 31)
+    fun responsiveTipAtDoubleFontShowsActualTitleAndAbsoluteTimesBeforeLongLocation() = runBlocking {
+        val room = "N-17 " + "North annex west corridor ".repeat(4)
+        val course = term.meeting(1, 1, "Lab", room, 1, 2)
+        store.apply(CourseImport(store.api.stageCourseImport(term, listOf(course))))
+        val now = Instant.ofEpochMilli(course.startMillis).minusSeconds(600)
+        val snapshot = store.api.widgetTip(now, campusZone)
+        for (locale in listOf(Locale.US, Locale.SIMPLIFIED_CHINESE))
+            assertDoubleFontTip(snapshot, now, course.startMillis, course.endMillis, locale)
+    }
+
+    private fun assertDoubleFontTip(snapshot: WidgetSnapshot, now: Instant, start: Long, end: Long, locale: Locale) {
+        val scaled = context.createConfigurationContext(Configuration().apply { setLocale(locale); fontScale = 2f })
+        val clock = java.time.format.DateTimeFormatter.ofPattern(
+            if (android.text.format.DateFormat.is24HourFormat(scaled)) "HH:mm" else "h:mm a", locale).withZone(campusZone)
+        val absolute = "${clock.format(Instant.ofEpochMilli(start))}–${clock.format(Instant.ofEpochMilli(end))}"
+        val narrow = SizeF(180f, 136f); val large = SizeF(440f, 350f)
+        val options = Bundle().apply { putParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, arrayListOf(narrow, large)) }
+        inst.runOnMainSync {
+            val host = AppWidgetHostView(scaled)
+            host.updateAppWidget(widgetViews(scaled, 702, options, snapshot, now.toEpochMilli()))
+            fun resize(size: SizeF) {
+                val density = scaled.resources.displayMetrics.density
+                val w = (size.width * density).roundToInt(); val h = (size.height * density).roundToInt()
+                host.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+                host.layout(0, 0, w, h)
+            }
+            // Check painted lines, not just assigned text/content descriptions. A TextView can
+            // report the right text even when a parent clipped it or the last line was ellipsized.
+            fun displayed(id: Int, full: Boolean = true): TextView {
+                val view = host.findViewById<TextView>(id)
+                val layout = requireNotNull(view.layout)
+                val label = "${view.text} in ${host.width}×${host.height}"
+                assertEquals(label, View.VISIBLE, view.visibility)
+                assertTrue(label, layout.lineCount > 0 && view.width > 0 && view.height > 0)
+                val last = layout.lineCount - 1
+                assertTrue("Vertically clipped: $label; ${layout.lineCount} lines need ${layout.getLineBottom(last)}px in ${view.width}×${view.height}, status/title=${host.findViewById<View>(R.id.widget_event_time).height}/${host.findViewById<View>(R.id.widget_event_title).height}",
+                    layout.getLineBottom(last) <= view.height - view.compoundPaddingTop - view.compoundPaddingBottom)
+                if (full) {
+                    assertEquals(label, view.text.length, layout.getLineEnd(last))
+                    for (i in 0..last) {
+                        assertEquals("Ellipsis in $label", 0, layout.getEllipsisCount(i))
+                        assertTrue("Line exceeds width: $label", layout.getLineWidth(i) <= layout.width + 1f)
+                    }
+                }
+                val rect = Rect(0, 0, view.width, view.height)
+                var child: View = view
+                while (child !== host) {
+                    val parent = child.parent as ViewGroup
+                    rect.offset(child.left - parent.scrollX, child.top - parent.scrollY)
+                    assertTrue("Parent clips $label at $rect", Rect(0, 0, parent.width, parent.height).contains(rect))
+                    child = parent
+                }
+                return view
+            }
+            for (size in listOf(narrow, large)) {
+                resize(size)
+                val title = displayed(R.id.widget_event_title)
+                assertEquals("Lab", title.text.toString())
+                assertEquals("Host must render at 200%, not merely select the compact layout",
+                    android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 15f, scaled.resources.displayMetrics),
+                    title.textSize, 1f)
+                assertEquals(scaled.getString(if (size == narrow) TipState.SOON.compactLabel else TipState.SOON.label),
+                    displayed(R.id.widget_event_time).text.toString())
+                assertEquals(absolute, displayed(R.id.widget_tip_time).text.toString())
+                if (size == narrow) {
+                    assertNull(host.findViewById<View>(R.id.widget_tip_detail))
+                    val description = host.findViewById<View>(R.id.widget_root).contentDescription
+                    assertTrue(description.contains(scaled.getString(TipState.SOON.label)) && description.contains("N-17"))
+                } else {
+                    val location = displayed(R.id.widget_tip_detail, full = false)
+                    assertTrue(location.text.startsWith("N-17"))
+                    assertTrue(location.layout.getEllipsisCount(0) == 0 || location.layout.getEllipsisStart(0) >= "N-17".length)
+                    assertTrue(displayed(R.id.widget_tip_header).text.isNotBlank())
+                    assertTrue(displayed(R.id.widget_tip_updated).text.contains(clock.format(now)))
+                }
+            }
+        }
     }
 
     @Test fun emptyDayRefreshUsesNextLocalMidnightEvenOnShortDay() = runBlocking {

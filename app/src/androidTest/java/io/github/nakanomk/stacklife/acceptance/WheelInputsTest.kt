@@ -61,6 +61,85 @@ class WheelInputsTest {
         ui.onNodeWithTag("wheel-clear").assertDoesNotExist()
     }
 
+    @Test fun completionCanDiscardAnInvalidSkippedHourWithoutPersistingASlot() = runBlocking {
+        store.apply(PlannerCommand.TaskAdd(TaskInput("跳时", steps=listOf(TaskStep("s","确认时间")))))
+        val before = store.state(); val task = before.queue.single()
+        val zone = ZoneId.of("America/New_York"); val date = LocalDate.of(2026,3,8)
+        val entry = SlotEditorKey(task.id, task.title, date.toEpochDay(), zone.id, 30, before.revision)
+        val left = CompletableDeferred<Unit>()
+        ui.setContent { StackLifeTheme {
+            SlotEditor(entry, viewModel { WorkspaceViewModel(store.api) }, { left.complete(Unit) }) { _,_ -> error("Unexpected schedule save") }
+        } }
+        ui.chooseClock("slot:time", 2, 30)
+        val complete = hasTestTag("slot:complete")
+        fun finish() {
+            ui.onNodeWithTag("slot:form").performScrollToNode(complete); ui.onNode(complete).performClick()
+        }
+        val save = ui.onNodeWithText(ui.activity.getString(R.string.today_save_slot))
+        save.assertIsNotEnabled(); finish()
+        ui.onNodeWithText(ui.activity.getString(R.string.ui_cancel)).performClick()
+        save.assertIsNotEnabled(); assertEquals(before,store.state())
+        finish(); ui.onNodeWithTag("slot:confirm").performClick()
+        ui.waitUntil(5_000) { left.isCompleted }
+        val day = store.api.observe(PlannerQuery.Day(date,zone)).first() as DayPlan
+        assertTrue(day.occurrences.isEmpty()); assertTrue(day.tray.isEmpty())
+        val source = (store.api.observe(PlannerQuery.Source(GraphLink.Task(task.id))).first() as SourceView).source!!
+        assertNull(source.schedule); assertEquals(Owner.DONE,source.owner); assertEquals(task.steps,source.steps)
+    }
+
+    @Test fun reminderIsDirectlyEditableAndTimeZoneHelpReturnsToTheSameDraft() = runBlocking {
+        val inherited = ReminderRule("five", ReminderWhen.BeforeStart(5 * 60_000L))
+        val defaults = TaskScheduleDefaults(reminders = listOf(inherited))
+        store.apply(PlannerCommand.TaskAdd(TaskInput("晚课", scheduleDefaults = defaults)))
+        val state = store.state()
+        val task = state.queue.single()
+        val zone = ZoneId.of("Asia/Shanghai")
+        val date = LocalDate.of(2027, 1, 15)
+        val entry = SlotEditorKey(task.id, task.title, date.toEpochDay(), zone.id, task.minutes, state.revision)
+        val saved = CompletableDeferred<Instant?>()
+        ui.setContent { StackLifeTheme {
+            SlotEditor(entry, viewModel { WorkspaceViewModel(store.api) }, { error("Help closed the form") }) { _, time -> saved.complete(time) }
+        } }
+        val form = ui.onNodeWithTag("slot:form")
+        fun field(matcher: SemanticsMatcher): SemanticsNodeInteraction {
+            form.performScrollToNode(matcher)
+            return ui.onNode(matcher)
+        }
+        fun label(res: Int) = ui.activity.getString(res)
+        ui.chooseClock("slot:time", 11, 30)
+        val zoneText = hasText(zone.id, substring = true)
+        val zoneInfo = hasContentDescription(ui.activity.getString(R.string.setting_info, label(R.string.slot_zone)))
+        ui.onNode(zoneText).assertDoesNotExist()
+        field(zoneInfo).performClick()
+        ui.onNode(zoneText).assertIsDisplayed()
+        ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        ui.waitUntil(5_000) { ui.onAllNodes(zoneText).fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithTag("slot:time").assertTextContains("11:30", substring = true)
+
+        val five = hasText(ui.activity.getString(R.string.reminder_minutes_before, 5L)) and hasClickAction()
+        field(five).performClick()
+        ui.onNodeWithText(label(R.string.ui_cancel)).performClick()
+        field(hasText(label(R.string.reminder_inherit))).assertIsOn()
+        field(hasText(label(R.string.reminder_add)) and hasClickAction()).performClick()
+        ui.onNodeWithText(label(R.string.reminder_when)).performClick()
+        ui.onNode(hasText(label(R.string.reminder_start)) and isSelectable()).performClick()
+        ui.onNodeWithText(label(R.string.ui_ok)).performClick()
+        field(five).assertIsDisplayed()
+        field(hasText(label(R.string.reminder_inherit))).assertIsOff()
+        assertEquals(state.revision, store.state().revision)
+        val save = hasText(label(R.string.today_save_slot)) and isEnabled()
+        ui.waitUntil(5_000) { ui.onAllNodes(save).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(save).performClick()
+        ui.waitUntil(5_000) { saved.isCompleted }
+        assertEquals(date.atTime(11, 30).atZone(zone).toInstant(), saved.await())
+        val key = OccurrenceKey.Schedule(task.id)
+        val single = store.api.observe(PlannerQuery.Reminders(ReminderSubject.Occurrence(key))).first() as ReminderView
+        val parent = store.api.observe(PlannerQuery.Reminders(ReminderSubject.Schedule(task.id))).first() as ReminderView
+        assertFalse(single.policy.inherit)
+        assertEquals(setOf(inherited.time, ReminderWhen.BeforeStart(0)), single.effective.map { it.time }.toSet())
+        assertEquals(listOf(inherited), parent.effective)
+    }
+
     @Test fun skippedWallClockIsRejectedAndRepeatedHourCommitsChosenOffset() = runBlocking {
         store.apply(PlannerCommand.TaskAdd(TaskInput("DST")))
         val state = store.state()
@@ -83,7 +162,7 @@ class WheelInputsTest {
         ui.onNodeWithText("UTC-05:00").performScrollTo().performClick().assertIsSelected()
         assertEquals(state.revision, store.state().revision)
         ui.waitUntil(5_000) { ui.onAllNodes(save and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
-        ui.onNode(save).performScrollTo().performClick()
+        ui.onNode(save).assertIsDisplayed().performClick()
         val expected = fall.atTime(1, 30).atOffset(ZoneOffset.ofHours(-5)).toInstant()
         ui.waitUntil(5_000) { receipt.isCompleted }
         assertEquals(expected, receipt.await())

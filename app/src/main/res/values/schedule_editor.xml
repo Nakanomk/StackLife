@@ -16,7 +16,6 @@
     <string name="slot_unbounded">No end date</string>
     <string name="slot_zone">Time zone</string>
     <string name="slot_follow_zone">Follow device time zone</string>
-    <string name="slot_last_invalid">The last date precedes the first date.</string>
     <string name="slot_missing">This occurrence is no longer on the schedule.</string>
     <string name="slot_cancel_this">Cancel only this occurrence</string>
     <string name="slot_cancel_following">Cancel this and following occurrences</string>

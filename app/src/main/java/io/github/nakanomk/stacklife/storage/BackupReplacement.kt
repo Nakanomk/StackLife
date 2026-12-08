@@ -62,7 +62,7 @@ internal fun PlannerDatabase.replacement(selected:Set<BackupPart>,available:Set<
                         val s=schedules.roots[link.scheduleId]; val currentOwner=tasks[link.scheduleId]?.owner
                         if(n.sourceOwner!=null && currentOwner !in setOf(Owner.QUEUE,Owner.FRAME)) need.add(n.sourceOwner.authority())
                         val key=link.scheduleId to link.originalDate
-                        if(s==null || !s.enabled || s.once!=null || (if(key in schedules.exceptions) schedules.exceptions.getValue(key).moved==null
+                        if(s==null || !s.enabled || s.once!=null || (if(key in schedules.exceptions) schedules.exceptions.getValue(key).let { it.moved==null && it.pendingFrom==null }
                             else schedules.segments[link.scheduleId]?.segmentFor(link.originalDate)?.intervalOn(link.originalDate,java.time.ZoneId.systemDefault())==null)) need.add(BackupPart.TODAY)
                     }
                 }
@@ -77,6 +77,9 @@ internal fun PlannerDatabase.replacement(selected:Set<BackupPart>,available:Set<
         }
         n.linkedTaskId?.let { retain(it,n.node.title,n.node.notes,n.node.minutes,n.node.icon) }
     }
+    val classKeys=finalRecords.filterIsInstance<BClass>().mapTo(hashSetOf()) { CourseOccurrenceId.of(it.termId,it.source,it.meeting) }
+    for(e in finalRecords.filterIsInstance<BEffort>()) if(!schedules.effortSource(e.subject,tasks,classKeys))
+        conflict(e.subject.storageKey(),uiText("Effort label needs its original event","耗力量级缺少原事项"),setOf(e.part(),if(e.subject is EnergySubject.Occurrence && e.subject.key is OccurrenceKey.Schedule) BackupPart.TODAY else e.part()))
     finalRecords.addAll(tasks.values)
     val counts=selected.associateWith { part ->
         val prior=outgoing.filter { it.part()==part }.associateBy { it.identity() }
@@ -97,4 +100,4 @@ private fun BackupRecord.sameContent(other:BackupRecord):Boolean = when {
     else -> this==other
 }
 
-private fun BTask.sameProjection(other:BTask?)=other!=null && title==other.title && notes==other.notes && minutes==other.minutes && icon==other.icon && owner==other.owner
+private fun BTask.sameProjection(other:BTask?)=other!=null && title==other.title && notes==other.notes && minutes==other.minutes && icon==other.icon && owner==other.owner && steps==other.steps && scheduleDefaults==other.scheduleDefaults

@@ -43,7 +43,7 @@ import kotlin.math.roundToInt
 @Composable
 internal fun GraphSaveDialog(model: WorkspaceViewModel, title: String, confirm: String, valid: Boolean,
     command: () -> PlannerCommand, onClose: () -> Unit, visible: Boolean = true,
-    content: @Composable ColumnScope.(Boolean) -> Unit) {
+    onValidate: () -> Boolean = { true }, content: @Composable ColumnScope.(Boolean) -> Unit) {
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     val submission = rememberSubmission(model, { error = it }) { if (it == SaveOutcome.APPLIED) onClose() }
     val scroll = rememberScrollState()
@@ -54,7 +54,7 @@ internal fun GraphSaveDialog(model: WorkspaceViewModel, title: String, confirm: 
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
     }, confirmButton = {
-        TextButton(enabled = valid && !submission.busy, onClick = { submission.send(command()) },
+        TextButton(enabled = valid && !submission.busy, onClick = { if (onValidate()) submission.send(command()) },
             modifier = Modifier.heightIn(min = 48.dp).testTag("graph-save")) { Text(confirm) }
     }, dismissButton = { TextButton(onClick = onClose, enabled = !submission.busy, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.ui_cancel)) } })
 }
@@ -85,6 +85,9 @@ internal fun NodeForm(model: WorkspaceViewModel, graphId: String, revision: Long
     val note = rememberNoteLink(node?.notes.orEmpty())
     var minutes by rememberSaveable { mutableIntStateOf(node?.minutes ?: 30) }
     var icon by rememberSaveable { mutableStateOf(node?.icon ?: TaskIcon.TASK) }
+    var stepDraft by rememberSaveable { mutableStateOf(node?.steps.orEmpty().stepsJson()) }
+    val steps = remember(stepDraft) { stepDraft.taskSteps() }
+    var focusInvalid by remember { mutableIntStateOf(0) }
     // A Dialog is a separate Android window: withdraw it while the note route is in front,
     // keeping all form fields in the graph entry's saved-state scope, not in the Dialog.
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
@@ -93,15 +96,18 @@ internal fun NodeForm(model: WorkspaceViewModel, graphId: String, revision: Long
             (node?.link == null || node.linkState?.let { !it.missing && !it.system } == true),
         command = {
             val notes = checkNotNull(note.source)
-            val edits = if (node == null) positionedEdits(nodes, 1) { _, x, y -> GraphEdit.AddNode(title, notes, minutes, x, y, icon = icon) }
-                else listOf(GraphEdit.EditNode(node.id, title, notes, minutes.takeIf { node.link == null }, icon.takeIf { it != node.icon }))
+            val edits = if (node == null) positionedEdits(nodes, 1) { _, x, y -> GraphEdit.AddNode(title, notes, minutes, x, y, icon = icon, steps = steps) }
+                else listOf(GraphEdit.EditNode(node.id, title, notes, minutes.takeIf { node.link == null }, icon.takeIf { it != node.icon },
+                    steps.takeIf { node.link == null && it != node.steps }))
             PlannerCommand.GraphPatch(graphId, edits, revision)
-        }, onClose = { note.release(); onClose() }, visible = lifecycle == Lifecycle.State.RESUMED) { enabled ->
+        }, onClose = { note.release(); onClose() }, visible = lifecycle == Lifecycle.State.RESUMED,
+        onValidate = { steps.none { it.title.isBlank() }.also { if (!it) focusInvalid++ } }) { enabled ->
         node?.link?.let {
             GraphSourceLabel(it)
             Hint(stringResource(if (it is GraphLink.Occurrence) R.string.graph_series_edit else R.string.graph_source_edit))
         }
         TextField(title, { title = it }, Modifier.fillMaxWidth().testTag("node-title"), colors = lineFieldColors(), enabled = enabled, singleLine = true, label = { Text(stringResource(R.string.ui_node_title)) })
+        if (node?.link == null) TaskStepsEditor(steps,{ stepDraft = it.stepsJson() },enabled,template=true,focusInvalid=focusInvalid) else TaskSteps(steps)
         NoteField(note, enabled, "node-notes")
         if (node?.link == null) DurationWheelField(stringResource(R.string.ui_estimated_duration), minutes, enabled,
             Modifier.testTag("node-minutes")) { minutes = it }

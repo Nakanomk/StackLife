@@ -13,5 +13,4 @@
     <string name="guide_finish_with_examples">Add examples and finish</string>
     <string name="guide_later">Later</string>
     <string name="guide_next">Continue</string>
-    <string name="guide_countdown_hint">Countdowns track calendar days without creating tasks or reminders.</string>
 </resources>

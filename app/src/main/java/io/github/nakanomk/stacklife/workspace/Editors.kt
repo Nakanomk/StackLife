@@ -24,6 +24,8 @@ import androidx.compose.ui.unit.dp
 import io.github.nakanomk.stacklife.planner.*
 import io.github.nakanomk.stacklife.WorkspaceViewModel
 import io.github.nakanomk.stacklife.ReadState
+import io.github.nakanomk.stacklife.ReadPanel
+import io.github.nakanomk.stacklife.energy.EffortField
 import io.github.nakanomk.stacklife.today.RepeatFields
 import io.github.nakanomk.stacklife.today.ScheduleReview
 import io.github.nakanomk.stacklife.today.ScheduleZoneField
@@ -42,20 +44,21 @@ import io.github.nakanomk.stacklife.appearance.DurationWheelField
 import io.github.nakanomk.stacklife.notes.NoteField
 import io.github.nakanomk.stacklife.notes.rememberNoteLink
 
-private data class Draft(
+internal data class TaskFormDraft(
     val key: Int,
     val title: TextFieldValue = TextFieldValue(),
     val minutes: TextFieldValue = TextFieldValue(),
     val icon: TaskIcon = TaskIcon.TASK,
     val defaults: TaskScheduleDefaults = neutralDefaults, val lastSpan: Int = 30,
+    val steps: List<TaskStep> = emptyList(), val effort: EffortLevel? = null,
 ) {
     fun duration(): Int? = if (minutes.text.isBlank()) 30 else minutes.text.toIntOrNull()
 }
 
-private fun List<Draft>.position(key: Int, hint: Int) =
+private fun List<TaskFormDraft>.position(key: Int, hint: Int) =
     if (getOrNull(hint)?.key == key) hint else indexOfFirst { it.key == key }
 
-private inline fun SnapshotStateList<Draft>.edit(key: Int, hint: Int, update: Draft.() -> Draft) {
+private inline fun SnapshotStateList<TaskFormDraft>.edit(key: Int, hint: Int, update: TaskFormDraft.() -> TaskFormDraft) {
     val at = position(key, hint)
     if (at >= 0) this[at] = this[at].update()
 }
@@ -63,14 +66,15 @@ private inline fun SnapshotStateList<Draft>.edit(key: Int, hint: Int, update: Dr
 private fun SaverScope.saveField(field: TextFieldValue): Any = with(TextFieldValue.Saver) { checkNotNull(save(field)) }
 private fun Any.restoreField(): TextFieldValue = checkNotNull(TextFieldValue.Saver.restore(this))
 
-private val draftSaver = listSaver<SnapshotStateList<Draft>, Any>(
-    save = { rows -> rows.map { arrayListOf(it.key, saveField(it.title), saveField(it.minutes), it.icon.name, it.defaults.stored(), it.lastSpan) } },
+internal val taskFormDraftSaver = listSaver<SnapshotStateList<TaskFormDraft>, Any>(
+    save = { rows -> rows.map { arrayListOf(it.key, saveField(it.title), saveField(it.minutes), it.icon.name, it.defaults.stored(), it.lastSpan, it.steps.stepsJson(), it.effort?.name) } },
     restore = { values -> (if (values.firstOrNull() is Int) {
         // A form saved by a pre-icon build used flat three-field rows.
-        values.chunked(3).map { Draft(it[0] as Int, it[1].restoreField(), it[2].restoreField(), TaskIcon.AUTO) }
+        values.chunked(3).map { TaskFormDraft(it[0] as Int, it[1].restoreField(), it[2].restoreField(), TaskIcon.AUTO) }
     } else values.map { packed -> val row = packed as List<*>
-        Draft(row[0] as Int, checkNotNull(row[1]).restoreField(), checkNotNull(row[2]).restoreField(), TaskIcon.valueOf(row[3] as String),
-            (row.getOrNull(4) as? String)?.taskDefaults() ?: neutralDefaults,row.getOrNull(5) as? Int ?: 30)
+        TaskFormDraft(row[0] as Int, checkNotNull(row[1]).restoreField(), checkNotNull(row[2]).restoreField(), TaskIcon.valueOf(row[3] as String),
+            (row.getOrNull(4) as? String)?.taskDefaults() ?: neutralDefaults,row.getOrNull(5) as? Int ?: 30,
+            (row.getOrNull(6) as? String)?.taskSteps().orEmpty(), (row.getOrNull(7) as? String)?.let(EffortLevel::valueOf))
     }).toMutableStateList() },
 )
 
@@ -82,10 +86,25 @@ internal fun TaskEditor(
     createFrame: Boolean = false,
     frameId: String? = null,
     expectedRevision: Long? = null,
+    stepsEditable: Boolean = true,
     onPlaced: ((AgendaOccurrence) -> Unit)? = null,
 ) {
-    val drafts = rememberSaveable(saver = draftSaver) {
-        mutableStateListOf(if (original == null) Draft(0) else Draft(0, TextFieldValue(original.title), TextFieldValue(original.minutes.toString()), original.icon, original.scheduleDefaults, original.minutes.takeIf { it > 0 } ?: 30))
+    if (original == null) {
+        val settings by remember(actions) { actions.read<EnergyPreferencesView>(PlannerQuery.EnergyPreferences) }.collectAsStateWithLifecycle(initialValue = ReadState.Loading)
+        ReadPanel(settings) { prefs -> TaskForm(actions, onClose, null, createFrame, frameId, expectedRevision, onPlaced, prefs.settings.enabled, prefs.revision, null, true) }
+    } else {
+        val energy by remember(actions, original.id) { actions.read<EventEnergyView>(PlannerQuery.EventEnergy(EnergySubject.Task(original.id))) }.collectAsStateWithLifecycle(initialValue = ReadState.Loading)
+        ReadPanel(energy) { view -> TaskForm(actions, onClose, original, createFrame, frameId, expectedRevision, onPlaced, view.settings.enabled, view.revision, view, stepsEditable) }
+    }
+}
+
+@Composable
+private fun TaskForm(actions: WorkspaceViewModel, onClose: () -> Unit, original: QueueTask?, createFrame: Boolean, frameId: String?,
+    expectedRevision: Long?, onPlaced: ((AgendaOccurrence) -> Unit)?, energyEnabled: Boolean, currentRevision: Long, event: EventEnergyView?, stepsEditable: Boolean) {
+    val baseEffort by rememberSaveable { mutableStateOf(event?.manual) }
+    val editRevision = rememberSaveable { expectedRevision ?: currentRevision }
+    val drafts = rememberSaveable(saver = taskFormDraftSaver) {
+        mutableStateListOf(if (original == null) TaskFormDraft(0) else TaskFormDraft(0, TextFieldValue(original.title), TextFieldValue(original.minutes.toString()), original.icon, original.scheduleDefaults, original.minutes.takeIf { it > 0 } ?: 30, original.steps, baseEffort))
     }
     // The lazy item provider can remeasure before TaskEditor recomposes. Give it the
     // same immutable snapshot that owns these note links and the command inputs.
@@ -115,21 +134,27 @@ internal fun TaskEditor(
     val local = LocalDate.ofEpochDay(day).atTime(LocalTime.ofSecondOfDay(minute*60L))
     val zone = remember(zoneId) { ZoneId.of(zoneId) }; val offsets = remember(local,zone) { zone.rules.getValidOffsets(local) }
     val start = (offsets.find { it.id == offsetId } ?: offsets.firstOrNull())?.let { local.toInstant(it).toEpochMilli() }
-    val revisionView by remember(actions) { actions.read<ScheduleView>(PlannerQuery.Schedule("@newTask")) }.collectAsStateWithLifecycle(initialValue = ReadState.Loading)
-    val currentRevision = (revisionView as? ReadState.Loaded)?.value?.revision
     var revision by rememberSaveable { mutableLongStateOf(0) }
     val inputs = if (notes.any { it.source == null } || rows.any { it.duration() == null }) emptyList() else rows.mapIndexed { index,row ->
-        TaskInput(row.title.text,requireNotNull(notes[index].source),row.duration()!!,if (arranging) "newTask" else null,row.icon,row.defaults) }
+        TaskInput(row.title.text,requireNotNull(notes[index].source),row.duration()!!,
+            if (arranging) "newTask" else if (original == null && energyEnabled && row.effort != null) "task${row.key}" else null,
+            row.icon,row.defaults,row.steps) }
+    fun efforts(rev: Long): List<PlannerCommand> = if (!energyEnabled) emptyList() else rows.mapIndexedNotNull { index, row ->
+        if (row.effort == baseEffort) null else PlannerCommand.SetEventEffort(EnergySubject.Task(original?.id ?: "@${inputs[index].ref}"),row.effort,rev)
+    }
     var occurrencePolicyJson by rememberSaveable { mutableStateOf(Json.encodeToString(ReminderPolicy(true,emptyList()))) }
     val occurrencePolicy = remember(occurrencePolicyJson) { Json.decodeFromString<ReminderPolicy>(occurrencePolicyJson) }
     val batch = if (!arranging || start == null || inputs.singleOrNull()?.title.isNullOrBlank()) emptyList() else buildList {
         val input = inputs.single(); add(PlannerCommand.TaskAdd(input)); add(PlannerCommand.PlaceTask("@newTask",start,zoneId,expectedRevision=revision))
         if (!occurrencePolicy.inherit) add(PlannerCommand.SetReminders(ReminderSubject.Occurrence(OccurrenceKey.Schedule("@newTask",day.takeIf { input.scheduleDefaults.repeat != null })),occurrencePolicy,revision))
+        addAll(efforts(revision))
     }
     var reviewed by remember(batch,currentRevision) { mutableStateOf(false) }
     var nextKey by rememberSaveable { mutableIntStateOf(1) }
     var reason by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     val scroll = rememberLazyListState()
+    var invalidAttempt by remember { mutableIntStateOf(0) }
+    var invalidRow by remember { mutableStateOf<Int?>(null) }
     var scrollToDraft by remember { mutableStateOf<Int?>(null) }
     scrollToDraft?.let { key ->
         // Request placement only once the new keyed item belongs to the composed provider.
@@ -147,24 +172,34 @@ internal fun TaskEditor(
         insetScrollViewport = true, footer = {
             Actions {
                 if (createFrame) Secondary(stringResource(R.string.ui_add_another), enabled = !action.busy) {
-                    val row = Draft(nextKey++)
+                    val row = TaskFormDraft(nextKey++)
                     drafts.add(row)
                     scrollToDraft = row.key
                 }
                 Primary(if (createFrame) stringResource(R.string.ui_save_frame) else if (original != null) stringResource(R.string.ui_save_changes) else if (arranging) uiText("Add and schedule","添加并安排") else stringResource(R.string.ui_add_task_to_queue),
-                    enabled = !action.busy && inputs.isNotEmpty() && notes.none { it.opening } && (!arranging || reviewed && currentRevision == revision)) {
+                    enabled = !action.busy && inputs.isNotEmpty() && notes.none { it.opening } && (!arranging || rows.any { it.steps.any { s -> s.title.isBlank() } } || reviewed && currentRevision == revision)) {
                     if (drafts.toList() !== rows) return@Primary
+                    rows.indexOfFirst { row -> row.steps.any { it.title.isBlank() } }.takeIf { it >= 0 }?.let { at ->
+                        scope.launch {
+                            scroll.scrollToItem(at + if (createFrame) 1 else 0)
+                            invalidRow = rows[at].key; invalidAttempt++
+                        }; return@Primary
+                    }
                     if (arranging) {
                         originalDay = day.takeIf { inputs.single().scheduleDefaults.repeat != null }
                         action.submit { actions.startReviewed(batch,revision)?.also { placementTicket = it } }; return@Primary
                     }
                     val command = when {
                         createFrame -> PlannerCommand.FrameCreate(reason.text, inputs)
-                        original != null -> inputs.single().let { PlannerCommand.TaskEdit(original.id, it.title, it.notes, it.minutes, expectedFrameId = frameId, expectedRevision = expectedRevision, icon = it.icon.takeIf { icon -> icon != original.icon },
-                            scheduleDefaults = it.scheduleDefaults.takeIf { defaults -> defaults != original.scheduleDefaults }) }
+                        original != null -> inputs.single().let { PlannerCommand.TaskEdit(original.id, it.title, it.notes, it.minutes, expectedFrameId = frameId, expectedRevision = editRevision, icon = it.icon.takeIf { icon -> icon != original.icon },
+                            scheduleDefaults = it.scheduleDefaults.takeIf { defaults -> defaults != original.scheduleDefaults },
+                            steps = it.steps.takeIf { steps -> steps != original.steps }) }
                         else -> PlannerCommand.TaskAdd(inputs.single())
                     }
-                    action.send(command)
+                    val rev = if (original == null) currentRevision else editRevision
+                    val effortCommands = efforts(rev)
+                    if (effortCommands.isEmpty()) action.send(command)
+                    else action.submit { actions.startReviewed(listOf(command) + effortCommands, rev) }
                 }
             }
         }) { top, bottom ->
@@ -191,7 +226,6 @@ internal fun TaskEditor(
                     TextField(row.title, { value -> drafts.edit(row.key, index) { copy(title = value) } }, enabled = !action.busy,
                         modifier = Modifier.fillMaxWidth().testTag("title:$index"), colors = lineFieldColors(),
                         label = { Text(stringResource(R.string.ui_title)) }, singleLine = true)
-                    NoteField(note, !action.busy, "notes:$index")
                     DurationWheelField(stringResource(R.string.ui_estimated_duration), row.duration() ?: 30, !action.busy,
                         Modifier.testTag("duration:$index")) { duration -> drafts.edit(row.key, index) {
                             copy(minutes = TextFieldValue(duration.toString()), lastSpan = duration.takeIf { it > 0 } ?: lastSpan)
@@ -222,12 +256,22 @@ internal fun TaskEditor(
                             if (original?.schedule == null && !arranging) Hint(uiText("Unscheduled · reminders inactive","待排，提醒未启用"))
                         }
                     }
+                    if (energyEnabled) {
+                        SectionTitle(uiText("Effort", "耗力量级"))
+                        EffortField(row.effort, event?.inherited, event?.suggested, event?.suggestionSamples ?: 0) { level ->
+                            if (!action.busy) drafts.edit(row.key, index) { copy(effort = level) }
+                        }
+                    }
+                    StepsHeading(row.steps)
+                    if (stepsEditable) TaskStepsEditor(row.steps, { steps -> drafts.edit(row.key, index) { copy(steps = steps) } }, enabled = editable,
+                        focusInvalid = if (invalidRow == row.key) invalidAttempt else 0) else TaskSteps(row.steps)
+                    NoteField(note, !action.busy, "notes:$index")
                 }
             }
             if (!createFrame && original == null) item {
                 FormGroup(frosted=true) {
-                    CheckRow(uiText("Schedule a time","安排时间"),arranging,!action.busy && currentRevision != null) {
-                        arranging = !arranging; if (arranging) revision = currentRevision!! }
+                    CheckRow(uiText("Schedule a time","安排时间"),arranging,!action.busy) {
+                        arranging = !arranging; if (arranging) revision = currentRevision }
                     if (arranging) {
                         DateWheelField(uiText("Start date","开始日期"),local.toLocalDate(),initial.toLocalDate(),!action.busy,Modifier) { day=it.toEpochDay() }
                         ClockWheelField(local.toLocalTime(),!action.busy,Modifier) { minute=it.hour*60+it.minute }

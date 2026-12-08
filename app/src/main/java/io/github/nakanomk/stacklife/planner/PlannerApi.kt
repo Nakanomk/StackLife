@@ -45,6 +45,12 @@ sealed interface PlannerQuery {
         init { require(offset >= 0 && limit in 1..50) }
     }
     data class Source(val link: GraphLink) : PlannerQuery
+    data object EnergyPreferences : PlannerQuery
+    data class EnergyDay(val date: LocalDate, val zone: ZoneId) : PlannerQuery
+    data class EnergyHistory(val from: LocalDate, val through: LocalDate, val zone: ZoneId) : PlannerQuery {
+        init { require(through.toEpochDay() - from.toEpochDay() in 0..89) }
+    }
+    data class EventEnergy(val subject: EnergySubject) : PlannerQuery
     data class Day(val date: LocalDate, val zone: ZoneId) : PlannerQuery {
         val startMillis = date.atStartOfDay(zone).toInstant().toEpochMilli()
         val endMillis = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
@@ -63,7 +69,7 @@ sealed interface QueryResult
 data class Terms(val terms: List<TermSpec>, val importedSources: Map<String, List<String>> = emptyMap()) : QueryResult
 data class CourseWeeksView(val weeks: Set<Int>) : QueryResult
 data class ScheduleView(val revision: Long, val summary: ScheduleSummary?) : QueryResult
-data class OccurrenceView(val revision: Long, val occurrence: AgendaOccurrence?) : QueryResult
+data class OccurrenceView(val revision: Long, val occurrence: AgendaOccurrence?, val pending: PendingOccurrence? = null) : QueryResult
 data class ReminderView(val revision: Long, val policy: ReminderPolicy, val effective: List<ReminderRule>) : QueryResult
 data class CourseWeek(val term: TermSpec?, val week: Int, val classes: List<ScheduledCourse>,
     /** Index in this term's distinct title catalog; only this week's keys leave the read transaction. */
@@ -82,10 +88,12 @@ data class QueueTask(
     val schedule: ScheduleSummary? = null,
     val icon: TaskIcon = TaskIcon.AUTO,
     val scheduleDefaults: TaskScheduleDefaults = TaskScheduleDefaults(),
+    val steps: List<TaskStep> = emptyList(),
 )
 
 data class DayPlan(
     val day: PlannerQuery.Day, val revision: Long, val tray: List<QueueTask>, val occurrences: List<AgendaOccurrence>,
+    val pendingOccurrences: List<PendingOccurrence> = emptyList(),
 ) : QueryResult
 
 enum class FrameSource { PUSH, MANUAL, SWAP, GRAPH }
@@ -122,6 +130,8 @@ data class FrameEntry(
     val occurrenceInterval: ExactInterval? = null,
     val icon: TaskIcon = TaskIcon.AUTO,
     val scheduleDefaults: TaskScheduleDefaults = TaskScheduleDefaults(),
+    val steps: List<TaskStep> = emptyList(),
+    val pendingOccurrence: Boolean = false,
 ) {
     val restorable: Boolean get() = !referenceOnly && current != null
     val link: GraphLink? get() = if (!referenceOnly) null else occurrenceDay?.let { GraphLink.Occurrence(taskId, it) } ?: GraphLink.Task(taskId)
@@ -129,14 +139,21 @@ data class FrameEntry(
 
 /** A creation ref is batch-local: declare `ref = "a"`, then address it as `@a`. */
 data class TaskInput(val title: String, val notes: String = "", val minutes: Int = 30, val ref: String? = null, val icon: TaskIcon = TaskIcon.TASK,
-    val scheduleDefaults: TaskScheduleDefaults = TaskScheduleDefaults())
+    val scheduleDefaults: TaskScheduleDefaults = TaskScheduleDefaults(), val steps: List<TaskStep> = emptyList())
 
 sealed interface PlannerCommand {
     data class TaskAdd(val task: TaskInput) : PlannerCommand
     data class TaskEdit(val taskId: String, val title: String? = null, val notes: String? = null, val minutes: Int? = null,
         val expectedFrameId: String? = null, val expectedRevision: Long? = null, val icon: TaskIcon? = null,
-        val scheduleDefaults: TaskScheduleDefaults? = null) : PlannerCommand
+        val scheduleDefaults: TaskScheduleDefaults? = null, val steps: List<TaskStep>? = null) : PlannerCommand
     data class TaskFinish(val taskId: String) : PlannerCommand
+    data class TaskReopen(val taskId: String, val expectedRevision: Long) : PlannerCommand
+    data class ReturnScheduledTaskToTray(val key: OccurrenceKey.Schedule, val expectedRevision: Long) : PlannerCommand
+    data class SetEnergySettings(val value: EnergySettings, val expectedRevision: Long) : PlannerCommand
+    data class SetEventEffort(val subject: EnergySubject, val level: EffortLevel?, val expectedRevision: Long) : PlannerCommand
+    data class SetDailyEnergy(val day: Long, val zoneId: String, val value: DailyEnergyReview?, val expectedRevision: Long) : PlannerCommand
+    data class SetEnergyFeedback(val subject: EnergySubject, val value: EnergyFeedback, val expectedRevision: Long) : PlannerCommand
+    data class ClearEnergyLearning(val expectedRevision: Long) : PlannerCommand
     data class TaskRemoveSelection(val taskIds: List<String>, val expectedFrameId: String?, val expectedRevision: Long) : PlannerCommand
     data class QueueFinishSelection(val taskIds: List<String>, val expectedRevision: Long) : PlannerCommand
     data class PlaceTask(val id: String, val startMillis: Long, val zoneId: String, val durationMillis: Long? = null,
@@ -154,6 +171,7 @@ sealed interface PlannerCommand {
     data class FramePush(val reason: String = "", val taskIds: List<String>, val ref: String? = null, val expectedRevision: Long? = null) : PlannerCommand
     data class FrameAddReason(val frameId: String, val reason: String) : PlannerCommand
     data class FrameRestore(val frameId: String, val mode: RestoreMode, val taskIds: List<String> = emptyList(), val expectedRevision: Long? = null) : PlannerCommand
+    data class FrameDelete(val frameId: String, val expectedRevision: Long, val keepTasks: Boolean = true) : PlannerCommand
     data class DeleteFrameHistory(val frameIds: List<String>) : PlannerCommand
     data class SetRestorePolicy(val policy: RestorePolicy) : PlannerCommand
     data class KeepRestoredFrames(val keep: Boolean) : PlannerCommand
@@ -177,6 +195,7 @@ sealed interface PlannerCommand {
     data class GraphCreate(val title: String, val ref: String? = null) : PlannerCommand
     data class GraphPatch(val graphId: String, val edits: List<GraphEdit>, val expectedRevision: Long? = null) : PlannerCommand
     data class GraphRemove(val graphId: String, val expectedRevision: Long? = null) : PlannerCommand
+    data class SwapGraphs(val first: String, val second: String, val expectedRevision: Long) : PlannerCommand
     data class GraphQueue(val graphId: String, val goalId: String, val expectedRevision: Long? = null) : PlannerCommand
     data class GraphFrame(
         val graphId: String, val goalId: String, val reason: String? = null, val ref: String? = null,

@@ -138,6 +138,7 @@ import java.time.ZoneId
         for ((index, n) in value.nodes.withIndex()) {
             Text("${index + 1}. ${n.title}")
             CardMetadata { status(n)?.let { Text(it) }; Text(uiText("${n.minutes} min", "${n.minutes} 分钟")); Text("(${n.x}, ${n.y})") }
+            if (n.steps.isNotEmpty()) io.github.nakanomk.stacklife.workspace.TaskSteps(n.steps)
             if (n.notes.isNotEmpty() || !opposite[n.id]?.notes.isNullOrEmpty()) PreviewNote(n.notes)
         }
         for (edge in value.edges) {

@@ -16,17 +16,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.navigation3.runtime.NavBackStack
+import androidx.navigation3.runtime.NavKey
+import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigationevent.DirectNavigationEventInput
 import androidx.navigationevent.NavigationEvent
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.navigationevent.findViewTreeNavigationEventDispatcherOwner
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.github.nakanomk.stacklife.Home
+import io.github.nakanomk.stacklife.PagerPane
+import io.github.nakanomk.stacklife.TaskDetail
 import io.github.nakanomk.stacklife.appearance.LocalMotionEnabled
 import io.github.nakanomk.stacklife.appearance.PlannerModalBottomSheet
 import top.yukonga.miuix.kmp.nav.core.rememberNavEntryDispatcherOwner
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNotSame
 import org.junit.Rule
 import org.junit.Test
@@ -35,6 +45,137 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class PaneBackOwnershipTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun retainedTabSelectionDoesNotConsumeSystemBackFromAnotherRootTab() {
+        var selected by mutableStateOf(true)
+        var arranging by mutableStateOf(true)
+        ui.setContent {
+            PagerPane(selected, selected) {
+                BackHandler(arranging) { arranging = false }
+                Text(if (arranging) "Arranging" else "List")
+            }
+        }
+        val dispatcher = ui.activity.onBackPressedDispatcher
+        ui.runOnIdle { assertTrue(dispatcher.hasEnabledCallbacks()); selected = false }
+        // The system can now preview Back to home; there isn't an app callback that calls finish().
+        ui.runOnIdle { assertFalse(dispatcher.hasEnabledCallbacks()); selected = true }
+        ui.onNodeWithText("Arranging").assertIsDisplayed()
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.onNodeWithText("List").assertIsDisplayed()
+        ui.runOnIdle { assertFalse(dispatcher.hasEnabledCallbacks()) }
+    }
+
+    @Test fun guardedCommitRestoresTheLivePageAndTheNextBackCanPopIt() {
+        val origins = RouteOrigins()
+        var block = true
+        var guardCalls = 0
+        ui.setContent {
+            val detail = TaskDetail("guarded")
+            val stack = rememberNavBackStack(Home, detail)
+            BiliStackDisplay(stack, onBack = {
+                if (!origins.interceptPop("editor")) stack.removeAt(stack.lastIndex)
+            }, enabled = true, modifier = Modifier.onSizeChanged { origins.viewportSize = it }) { key ->
+                val editor = key == detail
+                origins.Entry(if (editor) "editor" else "home", key == stack.last(), if (editor) "home" else null,
+                    animate = true, ordinary = editor) {
+                    if (editor) {
+                        origins.GuardCommittedPop { guardCalls++; block }
+                        Text("Unsaved draft")
+                    } else Text("Root")
+                }
+            }
+        }
+        val input = DirectNavigationEventInput()
+        ui.runOnIdle { ui.activity.navigationEventDispatcher.addInput(input) }
+        fun event(p: Float) = NavigationEvent(swipeEdge = NavigationEvent.EDGE_LEFT, progress = p)
+        fun bounds() = ui.onNodeWithTag("route:editor").fetchSemanticsNode().boundsInRoot
+        val resting = bounds()
+        try {
+            fun seek() {
+                ui.runOnIdle { input.backStarted(event(0f)); input.backProgressed(event(.65f)) }
+                assertTrue("A held orphan detail must uncover the real root",
+                    kotlin.math.abs(bounds().center.x - resting.center.x) > resting.width * .2f)
+            }
+            seek()
+            ui.runOnIdle { input.backCancelled() }
+            assertEquals(resting, bounds())
+            ui.runOnIdle { assertEquals(0, guardCalls) }
+            seek()
+            ui.runOnIdle { input.backCompleted() }
+            assertEquals("A refused pop must not leave the editor halfway offscreen", resting, bounds())
+            ui.onNodeWithText("Unsaved draft").assertIsDisplayed()
+            ui.runOnIdle { assertEquals(1, guardCalls); block = false }
+            seek()
+            ui.runOnIdle { input.backCompleted() }
+            ui.onNodeWithText("Root").assertIsDisplayed()
+            ui.runOnIdle { assertEquals(2, guardCalls); assertFalse(ui.activity.onBackPressedDispatcher.hasEnabledCallbacks()) }
+        } finally { ui.runOnIdle { ui.activity.navigationEventDispatcher.removeInput(input) } }
+    }
+
+    @Test fun reducedMotionBackCannotPopAReplacementAndDiscreteBackReturnsToSystemRoot() {
+        lateinit var stack: NavBackStack<NavKey>
+        ui.setContent {
+            stack = rememberNavBackStack(Home, TaskDetail("original"))
+            BiliStackDisplay(stack, onBack = { stack.removeAt(stack.lastIndex) }, enabled = false) { key ->
+                Text((key as? TaskDetail)?.id ?: "Root")
+            }
+        }
+        val input = DirectNavigationEventInput()
+        ui.runOnIdle { ui.activity.navigationEventDispatcher.addInput(input) }
+        try {
+            ui.runOnIdle { input.backStarted(NavigationEvent(swipeEdge = NavigationEvent.EDGE_RIGHT, progress = 0f)) }
+            ui.runOnIdle { input.backProgressed(NavigationEvent(swipeEdge = NavigationEvent.EDGE_RIGHT, progress = .7f)) }
+            ui.onNodeWithText("original").assertIsDisplayed()
+            ui.runOnIdle { stack[stack.lastIndex] = TaskDetail("replacement") }
+            ui.onNodeWithText("replacement").assertIsDisplayed()
+            ui.runOnIdle { input.backCompleted() }
+            ui.onNodeWithText("replacement").assertIsDisplayed()
+            ui.runOnIdle { input.backCompleted() } // button / legacy system, no progress stream
+            ui.onNodeWithText("Root").assertIsDisplayed()
+            ui.runOnIdle { assertFalse(ui.activity.onBackPressedDispatcher.hasEnabledCallbacks()) }
+        } finally { ui.runOnIdle { ui.activity.navigationEventDispatcher.removeInput(input) } }
+    }
+
+    @Test fun sheetWindowBackTracksBothEdgesAndCancelKeepsTheSheetOpen() {
+        val input = DirectNavigationEventInput()
+        var motion by mutableStateOf(true)
+        var dismissals = 0
+        ui.setContent {
+            var open by remember { mutableStateOf(true) }
+            CompositionLocalProvider(LocalMotionEnabled provides motion) {
+                if (open) PlannerModalBottomSheet({ dismissals++; open = false }) {
+                    val dispatcher = checkNotNull(LocalView.current.findViewTreeNavigationEventDispatcherOwner()).navigationEventDispatcher
+                    DisposableEffect(dispatcher) {
+                        dispatcher.addInput(input)
+                        onDispose { dispatcher.removeInput(input) }
+                    }
+                    Text("Sheet draft")
+                } else Text("Closed")
+            }
+        }
+        fun width() = ui.onNodeWithTag("planner-sheet-shell", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.width
+        val full = width()
+        for (edge in listOf(NavigationEvent.EDGE_LEFT, NavigationEvent.EDGE_RIGHT)) {
+            fun event(p: Float) = NavigationEvent(swipeEdge = edge, progress = p)
+            ui.runOnIdle { input.backStarted(event(0f)); input.backProgressed(event(.8f)) }
+            assertEquals(full * (1f - .05f * .8f), width(), 2f)
+            ui.runOnIdle { input.backProgressed(event(.25f)) }
+            assertEquals(full * (1f - .05f * .25f), width(), 2f)
+            ui.runOnIdle { input.backCancelled() }
+            assertEquals(full, width(), 1f)
+            ui.onNodeWithText("Sheet draft").assertIsDisplayed()
+            ui.runOnIdle { assertEquals(0, dismissals) }
+        }
+        ui.runOnIdle { motion = false }
+        ui.runOnIdle {
+            input.backStarted(NavigationEvent(swipeEdge = NavigationEvent.EDGE_LEFT, progress = 0f))
+            input.backProgressed(NavigationEvent(swipeEdge = NavigationEvent.EDGE_LEFT, progress = .8f))
+        }
+        assertEquals(full, width(), 1f)
+        ui.runOnIdle { input.backCompleted() }
+        ui.onNodeWithText("Closed").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(1, dismissals) }
+    }
 
     @Test fun disablingTheOuterPaneLeavesNestedBackAndTheWindowOwnerAvailable() {
         val blocked = mutableStateOf(false)

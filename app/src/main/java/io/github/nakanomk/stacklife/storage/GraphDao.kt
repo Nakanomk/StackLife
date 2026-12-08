@@ -9,9 +9,10 @@ import io.github.nakanomk.stacklife.planner.GraphSummary
 import io.github.nakanomk.stacklife.planner.Owner
 import io.github.nakanomk.stacklife.planner.RoutineKind
 import io.github.nakanomk.stacklife.planner.TaskIcon
+import io.github.nakanomk.stacklife.planner.taskSteps
 
-@Entity(tableName = "plan_graphs")
-internal data class GraphRow(@PrimaryKey val id: String, val title: String)
+@Entity(tableName = "plan_graphs", indices = [Index(value = ["displayOrder"])])
+internal data class GraphRow(@PrimaryKey val id: String, val title: String, @ColumnInfo(defaultValue = "0") val displayOrder: Long = 0)
 
 @Entity(tableName = "graph_nodes", primaryKeys = ["graphId", "id"],
     foreignKeys = [
@@ -22,9 +23,10 @@ internal data class GraphRow(@PrimaryKey val id: String, val title: String)
         Index(value = ["linkedTaskId"])])
 internal data class GraphNodeRow(val graphId: String, val id: String, val title: String, val notes: String,
     val minutes: Int, val creationOrder: Long, val x: Float, val y: Float,
-    val linkKey: String? = null, val linkedTaskId: String? = null, @ColumnInfo(defaultValue = "'AUTO'") val icon: TaskIcon = TaskIcon.AUTO) {
+    val linkKey: String? = null, val linkedTaskId: String? = null, @ColumnInfo(defaultValue = "'AUTO'") val icon: TaskIcon = TaskIcon.AUTO,
+    @ColumnInfo(defaultValue = "'[]'") val stepsJson: String = "[]") {
     fun node() = GraphNode(id, title, notes, minutes, creationOrder, x, y,
-        link = linkKey?.let { snapshotJson.decodeFromString<GraphLink>(it) }, icon = icon)
+        link = linkKey?.let { snapshotJson.decodeFromString<GraphLink>(it) }, icon = icon, steps = stepsJson.taskSteps())
 }
 
 @Entity(tableName = "graph_edges", primaryKeys = ["graphId", "fromId", "toId"], foreignKeys = [
@@ -51,10 +53,12 @@ internal interface GraphDao {
         SELECT g.id, g.title,
             (SELECT COUNT(*) FROM graph_nodes n WHERE n.graphId = g.id) AS nodeCount,
             (SELECT COUNT(*) FROM graph_edges e WHERE e.graphId = g.id) AS edgeCount
-        FROM plan_graphs g ORDER BY g.rowid DESC
+        FROM plan_graphs g ORDER BY g.displayOrder DESC, g.id
     """)
     fun list(): List<GraphListItem>
     @Query("SELECT id, title FROM plan_graphs WHERE id = :id") fun graph(id: String): GraphSummary?
+    @Query("SELECT * FROM plan_graphs WHERE id = :id") fun row(id: String): GraphRow?
+    @Query("SELECT coalesce(max(displayOrder), 0) FROM plan_graphs") fun highestOrder(): Long
     @Query("SELECT * FROM graph_nodes WHERE graphId=:id ORDER BY creationOrder,id")
     fun nodeRows(id: String): List<GraphNodeRow>
     fun nodes(id: String): List<GraphNode> = nodeRows(id).map { it.node() }

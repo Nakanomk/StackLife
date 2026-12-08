@@ -6,7 +6,6 @@ import io.github.nakanomk.stacklife.i18n.uiText
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.runtime.*
@@ -28,10 +27,16 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import io.github.nakanomk.stacklife.planner.*
 import kotlin.math.min
+import kotlinx.coroutines.flow.collectLatest
 
-internal data class SlotSource(val key: OccurrenceKey.Schedule, val durationMillis: Long, val originalStart: Long? = null)
+internal data class SlotSource(val key: OccurrenceKey.Schedule, val durationMillis: Long, val originalStart: Long? = null,
+    val owner: Owner? = null, val completed: Boolean = false)
 internal data class SlotDrop(val interval: ExactInterval, val command: PlannerCommand)
-internal data class TrayPickup(val task: QueueTask, val bounds: Rect, val grabOffset: Offset, val sourceTray: Rect)
+internal data class TrayPickup(val task: TrayEntry, val bounds: Rect, val grabOffset: Offset, val sourceTray: Rect)
+private sealed interface DropTarget {
+    data class Axis(val slot: SlotDrop) : DropTarget
+    data class Tray(val command: PlannerCommand.ReturnScheduledTaskToTray) : DropTarget
+}
 private sealed class Pickup(val source: SlotSource, val revision: Long) {
     class Move(source: SlotSource, revision: Long, val grabMillis: Long, val tray: TrayPickup?) : Pickup(source, revision)
     class End(source: SlotSource, revision: Long, val grabPixels: Float, val railX: Float) : Pickup(source, revision)
@@ -55,12 +60,33 @@ internal class AxisDrag(val scale: DayAxisScale, val scroll: ScrollState) {
     }
     var trayBounds by mutableStateOf(Rect.Zero)
     var addBounds by mutableStateOf(Rect.Zero)
+    var trayAvailable by mutableStateOf(false)
+    var collapsedTarget by mutableStateOf(false)
+    var cornerRadius by mutableFloatStateOf(0f)
+    var temporarilyOpen by mutableStateOf(false)
+        private set
+    private fun isOverTray(at: Offset): Boolean {
+        val rect = trayBounds
+        if (!viewport.contains(at) || !rect.contains(at) || addBounds.contains(at)) return false
+        val r = minOf(cornerRadius, rect.width / 2f, rect.height / 2f)
+        // Use the distance from the centre instead of constructing a clamp range:
+        // the visible capsule can be fractionally smaller than a diameter mid-layout.
+        val dx = (kotlin.math.abs(at.x - rect.center.x) - (rect.width / 2f - r)).coerceAtLeast(0f)
+        val dy = (kotlin.math.abs(at.y - rect.center.y) - (rect.height / 2f - r)).coerceAtLeast(0f)
+        return dx*dx + dy*dy <= r*r
+    }
     private var pickup by mutableStateOf<Pickup?>(null)
     var pointer by mutableStateOf(Offset.Zero)
         private set
     val active get() = pickup != null
     val trayPickup get() = (pickup as? Pickup.Move)?.tray
     fun isDragging(key: OccurrenceKey) = pickup?.source?.key == key
+    private val returnable: Pickup.Move? get() = (pickup as? Pickup.Move)?.takeIf {
+        it.tray == null && it.source.owner != null && it.source.owner != Owner.REMOVED
+    }
+    val hoveringCollapsed by derivedStateOf { returnable != null && collapsedTarget && isOverTray(pointer) }
+    fun expandForHover() { if (hoveringCollapsed) temporarilyOpen = true }
+    val traySource by derivedStateOf { returnable?.source?.takeIf { trayAvailable && isOverTray(pointer) } }
     val resizeRailX get() = (pickup as? Pickup.End)?.railX
     var checked by mutableStateOf<CheckedSlot?>(null)
     var dropNotice by mutableStateOf<String?>(null)
@@ -102,7 +128,7 @@ internal class AxisDrag(val scale: DayAxisScale, val scroll: ScrollState) {
     private val snapped by derivedStateOf {
         val session = pickup ?: return@derivedStateOf null
         val y = contentY(pointer)
-        if (!accepts(pointer) || !(y >= 0f && y < scale.height)) null
+        if (session.source.completed || !accepts(pointer) || !(y >= 0f && y < scale.height)) null
         else {
             val step = 5 * MINUTE_MS
             when (session) {
@@ -136,12 +162,19 @@ internal class AxisDrag(val scale: DayAxisScale, val scroll: ScrollState) {
             if (end < start || session is Pickup.End && end == start) null else {
                 val interval = ExactInterval(start, end)
                 val key = session.source.key
-                SlotDrop(interval, if (session.source.originalStart == null) PlannerCommand.PlaceTask(key.scheduleId,start,scale.day.zone.id,
+                SlotDrop(interval, if (session.trayTask() && key.originalDay == null) PlannerCommand.PlaceTask(key.scheduleId,start,scale.day.zone.id,
                     session.source.durationMillis,expectedRevision=session.revision) else if (key.originalDay == null) PlannerCommand.SetSchedule(key.scheduleId,
                     SchedulePattern.Once(interval), expectedRevision = session.revision)
                 else PlannerCommand.SetOccurrenceOverride(key, EditScope.THIS, OccurrenceEdit.MoveThis(interval), expectedRevision = session.revision))
             }
         }
+    }
+    private fun Pickup.trayTask() = this is Pickup.Move && tray != null
+
+    private val target by derivedStateOf {
+        val back = traySource
+        if (back != null) DropTarget.Tray(PlannerCommand.ReturnScheduledTaskToTray(back.key, requireNotNull(pickup).revision))
+        else candidate?.let { DropTarget.Axis(it) }
     }
 
     fun start(source: SlotSource, at: Offset, revision: Long, tray: TrayPickup? = null) {
@@ -163,7 +196,7 @@ internal class AxisDrag(val scale: DayAxisScale, val scroll: ScrollState) {
         pickup = Pickup.End(source, revision, scale.yAt(end) - y, railX)
     }
     fun move(to: Offset) { pointer = to }
-    fun stop() { pickup = null; checked = null }
+    fun stop() { pickup = null; checked = null; temporarilyOpen = false }
 
     fun release(at: Offset, revision: Long, send: (PlannerCommand) -> Unit) {
         move(at)
@@ -174,7 +207,11 @@ internal class AxisDrag(val scale: DayAxisScale, val scroll: ScrollState) {
             dropNotice = uiText("The schedule changed. Drag again.", "日程已更新，请重新拖动。")
             return
         }
-        val command = candidate ?: return
+        val command = when (val drop = target) {
+            is DropTarget.Tray -> { send(drop.command); return }
+            is DropTarget.Axis -> drop.slot
+            null -> return
+        }
         val original = session.source.originalStart
         when (session) {
             is Pickup.End -> if (command.interval.endMillis - command.interval.startMillis == session.source.durationMillis) return
@@ -198,9 +235,11 @@ internal fun Modifier.slotDrag(
         if (!enabled) return@pointerInput
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
-            val held = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+            val base = latestRevision
+            val held = singleLongPress(down) ?: return@awaitEachGesture
             val coords = layout?.takeIf { it.isAttached } ?: return@awaitEachGesture
-            drag.start(source, coords.localToRoot(held.position), latestRevision)
+            if (base != latestRevision) return@awaitEachGesture
+            drag.start(source, coords.localToRoot(held.position), base)
             trackSlot(held.id, coords, drag, { latestRevision }, { latestSend(it) })
         }
     }
@@ -209,11 +248,12 @@ internal fun Modifier.slotDrag(
 // BiliPai FavoriteDragSelection: acquire on the list, claim moves in Initial after the
 // long press, and retain the original pointer until release even if its row is recycled.
 internal fun Modifier.trayDrag(
-    drag: AxisDrag, plan: DayPlan, enabled: Boolean, state: LazyListState,
+    drag: AxisDrag, plan: DayPlan, tasks: List<TrayEntry>, enabled: Boolean, state: LazyListState,
     rows: Map<String, LayoutCoordinates>, send: (PlannerCommand) -> Unit,
 ): Modifier = composed {
     var layout by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val latestPlan by rememberUpdatedState(plan)
+    val latestTasks by rememberUpdatedState(tasks)
     val latestSend by rememberUpdatedState(send)
     onPlaced { layout = it }.pointerInput(drag, enabled) {
         if (!enabled) return@pointerInput
@@ -231,13 +271,13 @@ internal fun Modifier.trayDrag(
             if (!list.isAttached || !row.isAttached || row !== rows[id] || latestPlan.revision != revision) return@awaitEachGesture
             val at = list.localToRoot(held.position)
             if (!row.boundsInRoot().contains(at)) return@awaitEachGesture
-            val task = latestPlan.tray.firstOrNull { it.id == id } ?: return@awaitEachGesture
+            val task = latestTasks.firstOrNull { it.id == id } ?: return@awaitEachGesture
             val bounds = Rect(row.localToRoot(Offset.Zero),
                 row.localToRoot(Offset(row.size.width.toFloat(), row.size.height.toFloat())))
-            drag.start(SlotSource(OccurrenceKey.Schedule(id), task.minutes * MINUTE_MS), at, revision,
+            drag.start(SlotSource(task.key, task.duration), at, revision,
                 TrayPickup(task, bounds, at - bounds.topLeft, drag.trayBounds))
             trackSlot(held.id, list, drag, { latestPlan.revision }) { command ->
-                if (latestPlan.tray.any { it.id == id }) latestSend(command)
+                if (latestTasks.any { it.id == id }) latestSend(command)
             }
         }
     }
@@ -320,6 +360,11 @@ private suspend fun AwaitPointerEventScope.trackSlot(
 @Composable
 internal fun DragEffects(drag: AxisDrag, checkSlot: suspend (PlannerCommand) -> String?) {
     val latestCheck by rememberUpdatedState(checkSlot)
+    LaunchedEffect(drag) {
+        snapshotFlow { drag.hoveringCollapsed }.collectLatest { hovering ->
+            if (hovering) { kotlinx.coroutines.delay(350L); drag.expandForHover() }
+        }
+    }
     val command = drag.candidate
     LaunchedEffect(drag, command) {
         if (command != null) drag.checked = CheckedSlot(command, latestCheck(command.command))

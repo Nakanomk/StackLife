@@ -58,6 +58,11 @@ import io.github.nakanomk.stacklife.planner.stableKey
 import io.github.nakanomk.stacklife.reminders.ReminderRulesEditor
 import io.github.nakanomk.stacklife.planner.OccurrenceKey
 import io.github.nakanomk.stacklife.planner.ReminderSubject
+import io.github.nakanomk.stacklife.planner.EventEnergyView
+import io.github.nakanomk.stacklife.planner.PlannerCommand
+import io.github.nakanomk.stacklife.planner.energySubject
+import io.github.nakanomk.stacklife.energy.EffortField
+import io.github.nakanomk.stacklife.workspace.rememberSubmission
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.nakanomk.stacklife.planner.CourseWeek
 import io.github.nakanomk.stacklife.planner.PlannerQuery
@@ -340,6 +345,18 @@ private fun CourseReadingSheet(course: ScheduledCourse?, dayLabel: String?, dayC
                         val subject = remember(detail) { ReminderSubject.Occurrence(OccurrenceKey.Course(
                             CourseOccurrenceId.of(detail.termId, detail.source, detail.meeting))) }
                         ReminderRulesEditor(reader, subject)
+                        val effort = remember(subject) { subject.key.energySubject() }
+                        val energy by remember(reader, effort) { reader.read<EventEnergyView>(PlannerQuery.EventEnergy(effort)) }
+                            .collectAsStateWithLifecycle(initialValue = ReadState.Loading)
+                        ReadPanel(energy) { event ->
+                            if (event.settings.enabled) {
+                                val submission = rememberSubmission(reader)
+                                SectionTitle(uiText("Effort for this class", "本次课程耗力"))
+                                EffortField(event.manual, event.inherited, event.suggested, event.suggestionSamples) { level ->
+                                    submission.submit { reader.startReviewed(listOf(PlannerCommand.SetEventEffort(effort, level, event.revision)), event.revision) }
+                                }
+                            }
+                        }
                         AssistantComposer(AssistantPage.Week(detail.termId, detail.meeting.week))
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

@@ -23,6 +23,10 @@ import io.github.nakanomk.stacklife.ReadPanel
 import io.github.nakanomk.stacklife.ReadState
 import io.github.nakanomk.stacklife.RootPages
 import io.github.nakanomk.stacklife.WorkspaceViewModel
+import io.github.nakanomk.stacklife.LocalWorkflowNavigation
+import io.github.nakanomk.stacklife.WorkflowNavigation
+import io.github.nakanomk.stacklife.editorFor
+import io.github.nakanomk.stacklife.energy.EnergyScreen
 import io.github.nakanomk.stacklife.appearance.LocalAppearance
 import io.github.nakanomk.stacklife.appearance.LocalMotionEnabled
 import io.github.nakanomk.stacklife.appearance.LocalPlannerGlassAllowed
@@ -53,6 +57,7 @@ import kotlinx.serialization.json.Json
 @Serializable private data class MotionTask(val id: String) : NavKey
 @Serializable private data class MotionFrame(val id: String) : NavKey
 @Serializable private data class MotionEdit(val id: String, val frame: String?, val revision: Long) : NavKey
+@Serializable private data class MotionEnergy(val day: Long) : NavKey
 @Serializable private data object MotionAdd : NavKey
 @Serializable private data object MotionCreateFrame : NavKey
 @Serializable private data class MotionOccurrence(val link: GraphLink.Occurrence) : NavKey
@@ -64,6 +69,7 @@ private fun NavKey.origin(): String = when (this) {
     is MotionTask -> "task:$id"
     is MotionFrame -> "frame:$id"
     is MotionEdit -> "edit:$id"
+    is MotionEnergy -> "energy"
     MotionAdd -> "add-task"
     MotionCreateFrame -> "create-frame"
     is NoteEditorKey -> "note:$draftId"
@@ -76,7 +82,7 @@ private fun NavKey.origin(): String = when (this) {
 private val calendarTabs = setOf(Destination.TODAY, Destination.COURSES)
 
 @Composable
-internal fun MotionWorkbench(start: Destination, startOnStack: Boolean = false, calendarNavigation: Boolean = false) {
+internal fun MotionWorkbench(start: Destination, startOnStack: Boolean = false, calendarNavigation: Boolean = false, example: String? = null) {
     val model = LocalGalleryWorkspace.current
     val settings = LocalOpenGallerySettings.current
     val stack = rememberNavBackStack(MotionHome)
@@ -105,6 +111,21 @@ internal fun MotionWorkbench(start: Destination, startOnStack: Boolean = false, 
     val pages = rememberSaveableStateHolder()
     val notices = remember { SnackbarHostState() }
     LaunchedEffect(model) { model.notices.collect { notices.showSnackbar(it) } }
+    if (example != null) {
+        var entered by rememberSaveable(example) { mutableStateOf(false) }
+        if (!entered) WorkspaceData(model) { data ->
+            LaunchedEffect(example) {
+                entered = true
+                when (example) {
+                    "workflow-steps" -> data.queue.firstOrNull()?.let { navigate(MotionTask(it.id)) }
+                    "workflow-slot" -> data.queue.firstOrNull { it.schedule == null }?.let {
+                        navigate(SlotEditorKey(it.id, it.title, date.toEpochDay(), local.zone.id, it.minutes, data.revision))
+                    }
+                    "workflow-energy" -> navigate(MotionEnergy(date.toEpochDay()))
+                }
+            }
+        }
+    }
     // RootPages gets its dock items from LocalAppearance. Limit both pager and dock to the
     // same two real pages without storing an appearance change in the planner or catalog.
     val scopedAppearance = remember(appearance, calendarNavigation, glassAllowed) {
@@ -113,6 +134,7 @@ internal fun MotionWorkbench(start: Destination, startOnStack: Boolean = false, 
     }
     CompositionLocalProvider(LocalAppearance provides scopedAppearance, LocalAssistant provides null,
         io.github.nakanomk.stacklife.workspace.LocalWorkspaceFeedback provides model,
+        LocalWorkflowNavigation provides WorkflowNavigation(navigate, { navigate(MotionFrame(it)) }, { navigate(MotionEnergy(it.toEpochDay())) }),
         LocalRouteOrigins provides origins, LocalOpenNote provides { navigate(it) }) {
         val features: @Composable (Destination, Boolean) -> Unit = { page, front ->
             pages.SaveableStateProvider(page.key) {
@@ -177,24 +199,20 @@ internal fun MotionWorkbench(start: Destination, startOnStack: Boolean = false, 
                 if (task == null || key.frame != null && task.frameId != key.frame) {
                     MissingDetail(stringResource(R.string.ui_edit_task),
                         stringResource(if (key.frame == null) R.string.graph_source_removed else R.string.ui_task_not_in_frame), back)
-                } else TaskEditor(model, back, original = QueueTask(key.id, task.title, task.notes, task.minutes, task.schedule, task.icon, task.scheduleDefaults),
-                    expectedRevision = key.revision, frameId = key.frame)
+                } else TaskEditor(model, back, original = QueueTask(key.id, task.title, task.notes, task.minutes, task.schedule, task.icon, task.scheduleDefaults, task.steps),
+                    expectedRevision = key.revision, frameId = key.frame, stepsEditable = task.owner != Owner.DONE)
             } }
             entry<MotionOccurrence> { key -> SourceData(model, key.link) { data ->
                 val source = data.source
-                val occurrence = source?.occurrence
-                if (occurrence == null) MissingDetail(stringResource(R.string.graph_linked_event), stringResource(R.string.graph_source_removed), back)
+                if (source == null || source.occurrence == null && source.pending == null)
+                    MissingDetail(stringResource(R.string.graph_linked_event), stringResource(R.string.graph_source_removed), back)
                 else {
                     val revision = rememberSaveable { data.revision }
-                    val editor = remember(key, revision) {
-                        val zone = ZoneId.systemDefault()
-                        val day = Instant.ofEpochMilli(occurrence.startMillis).atZone(zone).toLocalDate()
-                        SlotEditorKey(key.link.scheduleId, source.title, day.toEpochDay(), zone.id,
-                            source.minutes, revision, key.link.key(), occurrence.role)
-                    }
+                    val editor = remember(key, revision) { source.editorFor(key.link, revision, local.date, local.zone) }
                     SlotEditor(editor, model, back) { _, _ -> back() }
                 }
             } }
+            entry<MotionEnergy> { EnergyScreen(model, LocalDate.ofEpochDay(it.day), local.zone, back) }
             entry<MotionAdd> { TaskEditor(model, back) }
             entry<MotionCreateFrame> { TaskEditor(model, back, createFrame = true) }
             entry<NoteEditorKey> { NoteEditorScreen(it, model, back) }

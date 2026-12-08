@@ -1,5 +1,5 @@
 <resources>
-    <string name="chat_add_attachment">添加附件</string>
+    <string name="chat_message_options">附件与数据范围</string>
     <string name="chat_pick_images">图片</string>
     <string name="chat_pick_document">文档</string>
     <string name="chat_image_limits">每张图片最大 50 MiB，附件合计最多五个。</string>

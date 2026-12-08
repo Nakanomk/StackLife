@@ -502,6 +502,7 @@ class DayTimelineTest {
         fun bounds(tag: String) = ui.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
         val end = ui.dayMark("time-day-end").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val rail = bounds("day-rail")
+        assertEquals(with(ui.density) { 3.dp.toPx() }, rail.width, 1f)
         assertEquals(end.bottom, rail.bottom, 1f)
         assertEquals(with(ui.density) { 16.dp.toPx() }, bounds("assistant-composer").top - end.bottom, 1f)
         assertEquals("The 23:30–00:00 task ends at the same boundary", end.bottom, bounds("block:${before.occurrences.single().taskId}").bottom, 1f)
@@ -512,6 +513,9 @@ class DayTimelineTest {
         val finished = readDay { it.occurrences.single().completed }
         assertEquals(before.tray, finished.tray)
         selectDayView("events")
+        val eventRail = bounds("day-rail")
+        assertEquals(with(ui.density) { 2.dp.toPx() }, eventRail.width, 1f)
+        assertEquals(with(ui.density) { 6.dp.toPx() }, rail.center.x - eventRail.center.x, 1.5f)
         assertEquals(bounds("assistant-composer").top, bounds("day-rail").bottom, 1f)
         selectDayView("time")
         assertEquals(end, ui.dayMark("time-day-end").fetchSemanticsNode().boundsInRoot)
@@ -566,7 +570,8 @@ class DayTimelineTest {
         val block = hasTestTag("block:${task.taskId}")
         list.performScrollToNode(block)
         await(block).performClick()
-        await(hasText("取消安排") and hasClickAction()).performScrollTo().performClick()
+        await(hasContentDescription("更多操作")).performClick()
+        await(hasText("取消安排") and hasClickAction()).performClick()
         assertEquals(task.taskId, readDay { it.occurrences.size == 2 }.tray.single().id)
         await(hasTestTag("day-events")).assertIsDisplayed()
     }
@@ -654,6 +659,9 @@ class DayTimelineTest {
         assertTrue(tick.height > 0f && !tick.overlaps(fab) && !tick.overlaps(ball))
         assertEquals(with(ui.density) { 16.dp.toPx() },
             box("assistant-composer").top - ui.dayMark("time-day-end").fetchSemanticsNode().boundsInRoot.bottom, 1f)
+        val timeSpine = box("day-rail").center.x
+        selectDayView("events")
+        assertEquals(with(ui.density) { 6.dp.toPx() }, box("day-rail").center.x - timeSpine, 1.5f)
     }
 
     @OptIn(ExperimentalTestApi::class)
@@ -787,7 +795,8 @@ class DayTimelineTest {
         val moved = readDay { it.occurrences.singleOrNull()?.startMillis == at(16, 0).toInstant().toEpochMilli() }.occurrences.single()
         assertEquals(task.id, moved.taskId); assertEquals(at(16, 30).toInstant().toEpochMilli(), moved.endMillis)
         await(hasTestTag("block:${task.id}")).performClick()
-        await(hasText("取消安排") and hasClickAction()).performScrollTo().performClick()
+        await(hasContentDescription("更多操作")).performClick()
+        await(hasText("取消安排") and hasClickAction()).performClick()
         assertEquals(listOf(task.id), readDay { it.occurrences.isEmpty() }.tray.map { it.id })
         await(hasTestTag("tray:${task.id}")).assertIsDisplayed()
         assertEquals(listOf(task), runBlocking { store.state().queue })
@@ -877,6 +886,212 @@ class DayTimelineTest {
         assertEquals(listOf("报告提纲", "同时到达的待办"), readDay().tray.map { it.title })
     }
 
+    @Test fun dirtyUnscheduledEditorCancelsOrFinishesWithoutSavingTimeNotesOrSteps() {
+        runBlocking { store.apply(TaskAdd(TaskInput("待办", "原笔记", steps = listOf(TaskStep("a","原步骤"))))) }
+        val before = readDay(); val task = before.tray.single()
+        show(); await(hasTestTag("tray:${task.id}")).performClick()
+        val form = await(hasTestTag("slot:form"))
+        form.performScrollToNode(hasTestTag("slot:notes")); ui.onNodeWithTag("slot:notes").performScrollTo().performClick()
+        await(hasTestTag("note-source")).performTextReplacement("不应提交的笔记"); ui.onNodeWithTag("note-save").performClick()
+        await(hasTestTag("slot:form")).performScrollToNode(hasTestTag("slot:time"))
+        ui.chooseClock("slot:time", 14, 45)
+        val complete = hasTestTag("slot:complete")
+        form.performScrollToNode(complete); await(complete).performClick()
+        await(hasText("仅完成当前任务，放弃尚未保存的调整？")).assertIsDisplayed()
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(before, readDay())
+        form.performScrollToNode(hasText("不应提交的笔记")); await(hasText("不应提交的笔记")).assertIsDisplayed()
+        form.performScrollToNode(complete); await(complete).performClick(); await(hasTestTag("slot:confirm")).performClick()
+        val after = readDay { it.revision > before.revision }
+        assertEquals(before.revision + 1, after.revision); assertTrue(after.tray.isEmpty()); assertTrue(after.occurrences.isEmpty())
+        val source = runBlocking { (store.api.observe(PlannerQuery.Source(GraphLink.Task(task.id))).first() as SourceView).source!! }
+        assertEquals(Owner.DONE, source.owner); assertEquals(task.notes,source.notes); assertEquals(task.steps,source.steps); assertNull(source.schedule)
+    }
+
+    @Test fun entireSeriesScopeDoesNotChangeTheTargetOfDirectCompletion() {
+        val pattern = SchedulePattern.Series(listOf(SeriesSegment(query.date.minusDays(1).toEpochDay(), 14*60,query.zone.id,20)))
+        runBlocking { store.apply(TaskAdd(TaskInput("复习",ref="t")), SetSchedule("@t",pattern)) }
+        val before = readDay(); val event = before.occurrences.single()
+        show(); centerTick("14:00"); await(hasTestTag("block:${event.stableKey}")).performClick()
+        captureSchedule("slot-repeating", await(hasTestTag("slot:scope")), "Workflow")
+        await(hasTestTag("slot:scope")).performClick(); ui.onNodeWithText("整个系列").performClick()
+        await(hasTestTag("slot:complete")).performClick(); await(hasTestTag("slot:confirm")).performClick()
+        val after = readDay { it.occurrences.single().completed }
+        assertEquals(event.key,after.occurrences.single().key)
+        assertEquals(pattern,runBlocking { store.state() }.queue.single().schedule!!.pattern)
+        for (days in listOf(-1L,1L)) {
+            val other = runBlocking { store.api.observe(PlannerQuery.Day(query.date.plusDays(days),query.zone)).first() as DayPlan }
+            assertFalse(other.occurrences.single().completed)
+        }
+    }
+
+    @Test fun staleDirectCompletionKeepsDirtyDraftAndLeavesTaskActive() {
+        runBlocking { store.apply(TaskAdd(TaskInput("仍在队列"))) }
+        val before = readDay(); val task = before.tray.single()
+        show(); await(hasTestTag("tray:${task.id}")).performClick()
+        await(hasTestTag("slot:time")); ui.chooseClock("slot:time",11,30)
+        runBlocking { store.apply(TaskEdit(task.id, notes = "来自另一页")) }
+        val form = ui.onNodeWithTag("slot:form"); form.performScrollToNode(hasTestTag("slot:complete"))
+        ui.onNodeWithTag("slot:complete").performClick(); await(hasTestTag("slot:confirm")).performClick()
+        await(hasText("日程已变更", substring=true) or hasText("日程已有变更", substring=true))
+        form.performScrollToNode(hasTestTag("slot:time")); ui.onNodeWithTag("slot:time").assertTextContains("11:30",substring=true)
+        val after = readDay()
+        assertEquals(listOf(task.copy(notes = "来自另一页")),after.tray); assertTrue(after.occurrences.isEmpty())
+    }
+
+    @Test fun separatePendingKeysCanBeCompletedOrRescheduledFromTheSameTray() {
+        val day = query.date.toEpochDay()
+        val pattern = SchedulePattern.Series(listOf(SeriesSegment(day-4,9*60,query.zone.id,20)))
+        val keys = runBlocking {
+            store.apply(TaskAdd(TaskInput("同一父任务", ref="t", steps=listOf(TaskStep("s","共同步骤")))),SetSchedule("@t",pattern))
+            val ws = store.state(); val id = ws.queue.single().id
+            val keys = listOf(OccurrenceKey.Schedule(id,day-2),OccurrenceKey.Schedule(id,day-1))
+            store.apply(*keys.map { ReturnScheduledTaskToTray(it,ws.revision) }.toTypedArray()); keys
+        }
+        show()
+        fun open(key: OccurrenceKey.Schedule) {
+            val row = hasTestTag("tray:${key.storageKey()}")
+            await(hasTestTag("day-tray")).performScrollToNode(row); await(row).performClick()
+            await(hasTestTag("slot:form"))
+            ui.onNodeWithTag("slot:scope").assertDoesNotExist()
+            await(hasText("本次待排",substring=true)).assertTextContains(LocalDate.ofEpochDay(key.originalDay!!).toString(),substring=true)
+        }
+        open(keys.first())
+        captureSchedule("slot-pending", ui.onNodeWithTag("slot:form"), "Workflow")
+        ui.onNodeWithTag("slot:complete").performClick()
+        val held = readDay { it.pendingOccurrences.map { p -> p.key } == keys.drop(1) }
+        val marked = runBlocking { store.api.observe(PlannerQuery.Occurrence(keys.first(),query.zone)).first() as OccurrenceView }
+        assertNull(marked.occurrence); assertTrue(marked.pending!!.completed)
+        assertFalse(held.occurrences.single().completed)
+        open(keys.last()); ui.chooseClock("slot:time",13,30)
+        val form = ui.onNodeWithTag("slot:form")
+        form.performScrollToNode(hasTestTag("step:s")); ui.onNodeWithTag("step:s").performClick()
+        ui.onNodeWithText("取消").performClick(); assertEquals(held,readDay())
+        ui.onNodeWithTag("step:s").performClick(); await(hasTestTag("slot:confirm")).performClick()
+        ui.waitUntil(8_000) { runBlocking { store.state() }.queue.single().steps.single().checked }
+        await(hasTestTag("slot:form")).performScrollToNode(hasTestTag("slot:time"))
+        // The independent steps write discarded the dirty 13:30 draft. The next save
+        // must retain the parent and previous wall time, not create a new task/root.
+        await(hasText("保存时段") and isEnabled())
+        val conflict = hasText(ui.activity.getString(R.string.slot_overlap_notice,1))
+        form.performScrollToNode(conflict); await(conflict).assertIsDisplayed()
+        await(hasText("保存时段") and isEnabled()).performClick()
+        val after = readDay { it.pendingOccurrences.isEmpty() && it.occurrences.size == 2 }
+        val moved = after.occurrences.single { it.key == keys.last() }
+        assertEquals(at(9,0).toInstant().toEpochMilli(), moved.startMillis)
+        assertEquals(20*60_000L, moved.endMillis - moved.startMillis)
+        assertEquals(pattern,runBlocking { store.state() }.queue.single().schedule!!.pattern)
+    }
+
+    @Test fun returningAFrameOccurrenceAndDraggingItBackPreservesOwnerOriginalKeyAndExactLength() {
+        val date = query.date.toEpochDay()
+        val pattern = SchedulePattern.Series(listOf(SeriesSegment(date-1,15*60,query.zone.id,30)))
+        val start = at(15,0).toInstant().toEpochMilli()
+        runBlocking { store.apply(TaskAdd(TaskInput("帧内复习",ref="t")), SetSchedule("@t",pattern),
+            SetOccurrenceOverride(OccurrenceKey.Schedule("@t",date),EditScope.THIS,OccurrenceEdit.MoveThis(ExactInterval(start,start+900_123))),
+            FramePush("复习",listOf("@t"))) }
+        val before = readDay(); val event = before.occurrences.single()
+        show(); centerTick("15:00")
+        fun box(tag: String) = await(hasTestTag(tag)).fetchSemanticsNode().boundsInRoot
+        val tray = box("day-tray-container")
+        val block = box("block:${event.stableKey}")
+        pickup(Offset(block.center.x,block.top + 2f),tray.center)
+        await(hasTestTag("drop-tray")).assertIsDisplayed(); assertEquals(before,readDay())
+        ui.onRoot().performTouchInput { up() }
+        val held = readDay { it.pendingOccurrences.isNotEmpty() }
+        val p = held.pendingOccurrences.single()
+        assertEquals(event.key,p.key); assertEquals(Owner.FRAME,p.owner); assertEquals(ExactInterval(start,start+900_123),p.previous)
+        assertTrue(held.tray.isEmpty()); assertTrue(held.occurrences.isEmpty())
+        val target = centerTick("16:00")
+        pickup(box("tray:${event.stableKey}").center,target); await(hasTestTag("drop-preview")).assertIsDisplayed()
+        ui.onRoot().performTouchInput { up() }
+        val moved = readDay { it.occurrences.isNotEmpty() }
+        assertTrue(moved.pendingOccurrences.isEmpty()); val actual = moved.occurrences.single()
+        assertEquals(event.key,actual.key); assertEquals(Owner.FRAME,actual.owner)
+        assertEquals(at(16,0).toInstant().toEpochMilli(),actual.startMillis); assertEquals(900_123L,actual.endMillis-actual.startMillis)
+        assertEquals(pattern,runBlocking { store.state() }.frames.single().items.single().current!!.schedule!!.pattern)
+    }
+
+    @Test fun cancelledHoverAndSecondFingerNeverReturnTheSlotAndSuccessfulDropLeavesTrayExpanded() {
+        runBlocking { store.apply(EditAppearance(AppearancePatch.Replace(Appearance(reduceMotion=true))),
+            TaskAdd(TaskInput("交付",ref="t")),once("@t",at(14,0),30)) }
+        val before = readDay(); val event = before.occurrences.single()
+        show(); val toggle = await(hasTestTag("day-tray-toggle")); toggle.performClick(); centerTick("14:00")
+        fun box(tag: String) = ui.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+        val card = box("block:${event.taskId}"); val at = Offset(card.center.x,card.top + 2f)
+        val ball = box("day-tray-container").center
+        ui.mainClock.autoAdvance = false
+        try {
+            val outside = Offset(ball.x,box("day-tray-container").top - with(ui.density) { 12.dp.toPx() })
+            fun moveNow(position: Offset) {
+                ui.onRoot().performTouchInput { moveTo(position, delayMillis = 0) }
+                ui.runOnUiThread { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
+                ui.mainClock.advanceTimeBy(0L, ignoreFrameDuration = true)
+            }
+            fun hoverFor(millis: Long) {
+                pickup(at,outside); moveNow(ball)
+                ui.mainClock.advanceTimeBy(millis, ignoreFrameDuration = true)
+                // Stop hovering at the deadline, BEFORE allowing the next presentation
+                // frame. An unfinished timer cannot cross 350 ms during that frame.
+                moveNow(outside); ui.mainClock.advanceTimeByFrame()
+            }
+            hoverFor(349L); toggle.assert(hasStateDescription("已收起"))
+            moveNow(ball); ui.onRoot().performTouchInput { up() }; ui.mainClock.advanceTimeByFrame()
+            assertEquals(before,readDay())
+            hoverFor(350L)
+            toggle.assert(hasStateDescription("已展开"))
+            ui.onRoot().performTouchInput { cancel() }; ui.mainClock.advanceTimeByFrame()
+            toggle.assert(hasStateDescription("已收起")); assertEquals(before,readDay())
+            hoverFor(350L)
+            ui.onRoot().performTouchInput { down(1,at); up(1); up(0) }; ui.mainClock.advanceTimeByFrame()
+            toggle.assert(hasStateDescription("已收起")); assertEquals(before,readDay())
+            hoverFor(350L)
+            val drop = box("day-tray-container").center
+            ui.onRoot().performTouchInput { moveTo(drop); up() }
+        } finally { ui.mainClock.autoAdvance = true }
+        val result = readDay { it.tray.isNotEmpty() }
+        assertTrue(result.occurrences.isEmpty()); assertEquals(event.taskId,result.tray.single().id)
+        assertEquals(before.revision + 1, result.revision); await(hasTestTag("tray:${event.taskId}")).assertIsDisplayed()
+    }
+
+    @Test fun releasingOnAddOrAfterAConcurrentWriteCannotUnschedule() {
+        runBlocking { store.apply(TaskAdd(TaskInput("保留安排",ref="t")),once("@t",at(14,0),30)) }
+        val before = readDay(); val event = before.occurrences.single()
+        show(); centerTick("14:00")
+        fun box(tag: String) = await(hasTestTag(tag)).fetchSemanticsNode().boundsInRoot
+        val block = box("block:${event.taskId}"); val start = Offset(block.center.x, block.top+2f)
+        pickup(start,box("add-task").center)
+        ui.onNodeWithTag("drop-tray").assertDoesNotExist(); ui.onRoot().performTouchInput { up() }
+        assertEquals(before,readDay())
+        pickup(start,box("day-tray-container").center); await(hasTestTag("drop-tray"))
+        runBlocking { store.apply(TaskEdit(event.taskId!!,notes="另一次写入")) }
+        ui.onRoot().performTouchInput { up() }
+        val final = readDay { it.revision != before.revision }
+        assertEquals(before.revision + 1,final.revision); assertTrue(final.tray.isEmpty())
+        val saved = final.occurrences.single()
+        assertEquals(event.key,saved.key); assertEquals(event.startMillis,saved.startMillis); assertEquals(event.endMillis,saved.endMillis)
+        assertEquals("另一次写入",saved.notes)
+    }
+
+    @Test fun completedReturnRequiresConfirmationAndNeverSavesAResizedTime() {
+        runBlocking { store.apply(TaskAdd(TaskInput("已交付",ref="t")),once("@t",at(10,0),30),TaskFinish("@t")) }
+        val before = readDay(); val event = before.occurrences.single()
+        show(); centerTick("10:00")
+        fun box(tag: String) = await(hasTestTag(tag)).fetchSemanticsNode().boundsInRoot
+        val card = box("block:${event.taskId}"); val start = Offset(card.center.x,card.top+2f)
+        val tray = box("day-tray-container").center
+        val otherTime = ui.dayTick("10:15").fetchSemanticsNode().boundsInRoot.center
+        pickup(start,otherTime); ui.onNodeWithTag("drop-preview").assertDoesNotExist(); ui.onRoot().performTouchInput { up() }
+        assertEquals(before,readDay())
+        pickup(start,tray); await(hasTestTag("drop-tray")); ui.onRoot().performTouchInput { up() }
+        await(hasText("取消") and hasClickAction()).performClick(); assertEquals(before,readDay())
+        pickup(start,tray); ui.onRoot().performTouchInput { up() }
+        await(hasText("重新打开并移回待排") and hasClickAction()).performClick()
+        val after = readDay { it.tray.isNotEmpty() }
+        assertEquals(before.revision+1,after.revision); assertTrue(after.occurrences.isEmpty()); assertNull(after.tray.single().schedule)
+        assertEquals(event.taskId,runBlocking { store.state() }.queue.single().id)
+    }
+
     @Test fun accessibleEditorReusesTaskAndFrameOccupancy() {
         runBlocking { store.apply(TaskAdd(TaskInput("报告提纲"))) }
         val task = readDay().tray.single(); show()
@@ -886,7 +1101,7 @@ class DayTimelineTest {
         await(hasTestTag("slot:time"))
         ui.chooseClock("slot:time", 15, 45)
         val save = hasText("保存时段") and hasClickAction() and isEnabled()
-        await(save).performScrollTo().performClick()
+        await(save).assertIsDisplayed().performClick()
         val scheduled = readDay { it.occurrences.isNotEmpty() }.occurrences.single()
         assertEquals(task.id, scheduled.taskId); assertEquals(at(15, 45).toInstant().toEpochMilli(), scheduled.startMillis)
         val block = hasTestTag("block:${task.id}")
@@ -894,7 +1109,7 @@ class DayTimelineTest {
         await(hasTestTag("slot:time"))
         ui.chooseClock("slot:time", 16, 0)
         ui.chooseDuration("slot:duration", 40)
-        await(save).performScrollTo().performClick()
+        await(save).assertIsDisplayed().performClick()
         val changed = readDay { it.occurrences.singleOrNull()?.endMillis == at(16, 40).toInstant().toEpochMilli() }.occurrences.single()
         // Change ownership through the real workbench; assert the same block is live on returning to Today.
         await(hasTestTag("nav:workspace")).performClick()
@@ -905,7 +1120,7 @@ class DayTimelineTest {
         await(hasTestTag("nav:workspace")).performClick(); await(hasText("栈") and hasClickAction()).performClick()
         val frame = runBlocking { store.state().frames.single() }
         await(hasTestTag("frame:${frame.id}")).performClick()
-        await(hasText("全部恢复") and hasClickAction()).performClick()
+        await(hasText("全部恢复") and hasClickAction()).assertIsDisplayed().performTouchInput { click() }
         assertEquals(changed, readDay { it.occurrences.single().owner == Owner.QUEUE }.occurrences.single())
         assertEquals(listOf(task.id), runBlocking { store.state().queue.map { it.id } })
     }
@@ -989,10 +1204,13 @@ class DayTimelineTest {
         await(hasTestTag("slot:scope")).assertTextContains("仅这次")
         ui.onNodeWithTag("slot:length").assertTextContains("单点事件")
         captureSchedule("point-editor", ui.onNodeWithTag("slot:length"))
-        val lead = ui.onNodeWithText(ui.activity.getString(R.string.reminder_minutes_before, 15L)).performScrollTo().assertIsDisplayed()
+        val leadText = hasText(ui.activity.getString(R.string.reminder_minutes_before, 15L))
+        ui.onNodeWithTag("slot:form").performScrollToNode(leadText)
+        val lead = ui.onNode(leadText).performScrollTo().assertIsDisplayed()
         captureSchedule("point-reminder-editor", lead)
+        ui.onNodeWithTag("slot:form").performScrollToNode(hasTestTag("slot:time"))
         ui.chooseClock("slot:time", 11, 30)
-        val save = await(hasText("保存时段") and hasClickAction() and isEnabled()).performScrollTo()
+        val save = await(hasText("保存时段") and hasClickAction() and isEnabled()).assertIsDisplayed()
         assertTrue("Save is above the assistant, not behind its attachment button", save.fetchSemanticsNode().boundsInRoot.bottom <=
             ui.onNodeWithTag("assistant-composer").fetchSemanticsNode().boundsInRoot.top + 1f)
         save.performTouchInput { click() }
@@ -1263,12 +1481,15 @@ class DayTimelineTest {
         runBlocking { store.apply(TaskAdd(TaskInput("每日校对", minutes = 15))) }
         val id = readDay().tray.single().id
         show(); await(hasTestTag("tray:$id")).performClick()
-        await(hasTestTag("slot:repeat")).performClick()
+        await(hasTestTag("slot:form")).performScrollToNode(hasTestTag("slot:repeat"))
+        await(hasTestTag("slot:repeat")).performScrollTo().performClick()
         ui.onNodeWithText("每日重复").performClick()
+        ui.onNodeWithTag("slot:form").performScrollToNode(hasTestTag("slot:time"))
         ui.chooseClock("slot:time", 9, 5)
+        ui.onNodeWithTag("slot:form").performScrollToNode(hasTestTag("slot:until"))
         ui.chooseDate("slot:until", query.date.plusDays(2))
         val save = hasText("保存时段") and hasClickAction() and isEnabled()
-        await(save).performScrollTo().performClick()
+        await(save).assertIsDisplayed().performClick()
         val today = readDay { it.occurrences.any { e -> e.taskId == id } }.occurrences.single()
         fun onDate(delta: Long) = runBlocking {
             (store.api.observe(PlannerQuery.Day(query.date.plusDays(delta), query.zone)).first() as DayPlan).occurrences
@@ -1281,14 +1502,14 @@ class DayTimelineTest {
         await(card).performScrollTo().performClick()
         await(hasTestTag("slot:scope")).performClick(); ui.onNodeWithText("这次及以后").performClick()
         ui.chooseClock("slot:time", 12, 45)
-        await(save).performScrollTo().performClick()
+        await(save).assertIsDisplayed().performClick()
         ui.waitUntil(8_000) { onDate(1).single().startMillis == query.date.plusDays(1).atTime(12,45).atZone(query.zone).toInstant().toEpochMilli() }
         assertEquals(today.startMillis, onDate(0).single().startMillis)
         assertEquals(next.key, onDate(1).single().key)
         await(card).performScrollTo().performClick()
         await(hasTestTag("slot:scope")).performClick(); ui.onNodeWithText("整个系列").performClick()
         ui.chooseClock("slot:time", 7, 10)
-        await(save).performScrollTo().performClick()
+        await(save).assertIsDisplayed().performClick()
         ui.waitUntil(8_000) { onDate(0).single().startMillis == at(7,10).toInstant().toEpochMilli() }
         assertEquals(today.key, onDate(0).single().key)
         assertEquals(query.date.plusDays(2).atTime(7,10).atZone(query.zone).toInstant().toEpochMilli(), onDate(2).single().startMillis)

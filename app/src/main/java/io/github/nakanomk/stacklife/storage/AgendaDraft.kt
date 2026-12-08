@@ -16,7 +16,7 @@ internal class AgendaDraft(private val dao: ScheduleDao, private val courses: Co
     private val marks = linkedMapOf<OccurrenceKey, Boolean>()
     private val policies = linkedMapOf<ReminderSubject, ReminderPolicy?>()
     private val receiptMoves = mutableListOf<Pair<OccurrenceKey, OccurrenceKey>>()
-    private val oldOccurrences = linkedMapOf<OccurrenceKey, AgendaOccurrence?>()
+    private val oldOccurrences = linkedMapOf<OccurrenceKey, OccurrenceSnapshot?>()
     private fun invalid(en: String, zh: String): Nothing = throw InvalidCommand(uiText(en, zh))
     private fun stored(id: String): LoadedSchedule? {
         if (id !in old) old[id] = reader.load(id)
@@ -33,9 +33,11 @@ internal class AgendaDraft(private val dao: ScheduleDao, private val courses: Co
         ?: ReminderPolicy(subject is ReminderSubject.Occurrence, emptyList()) else dao.policy(subject)
     private fun rules(subject: ReminderSubject, policy: ReminderPolicy) = if (policy.inherit && subject is ReminderSubject.Occurrence)
         effectivePolicy(subject.key.reminderParent()).rules else policy.rules
+    private fun AgendaOccurrence.snap() = OccurrenceSnapshot(key,title,ExactInterval(startMillis,endMillis),completed,zone.id)
+    private fun PendingOccurrence.snap() = OccurrenceSnapshot(key,title,null,completed,zone.id,previous)
     private fun rememberKey(key: OccurrenceKey) { if (key !in oldOccurrences) oldOccurrences[key] = when (key) {
-        is OccurrenceKey.Schedule -> reader.resolve(key, zone)
-        is OccurrenceKey.Course -> courses.stored(key.occurrence)?.agenda(dao.completed(key.storageKey()))
+        is OccurrenceKey.Schedule -> reader.resolve(key, zone)?.snap() ?: reader.pending(key)?.snap()
+        is OccurrenceKey.Course -> courses.stored(key.occurrence)?.agenda(dao.completed(key.storageKey()))?.snap()
     } }
 
     private val placements = HashMap<String, PlannerCommand.PlaceTask>()
@@ -87,6 +89,18 @@ internal class AgendaDraft(private val dao: ScheduleDao, private val courses: Co
         for (key in exceptions.keys.toList()) if (key.scheduleId == id && test(requireNotNull(key.originalDay))) exceptions[key] = null
     }
     private fun exception(key: OccurrenceKey.Schedule) = if (key in exceptions) exceptions[key] else dao.exception(key.scheduleId, requireNotNull(key.originalDay))
+    /** Disabled roots and completed parents keep their assignments. Only a missing original identity retires a label. */
+    fun hasOriginal(key: OccurrenceKey.Schedule): Boolean {
+        val p = current(key.scheduleId)?.pattern as? SchedulePattern.Series ?: return false
+        val day = key.originalDay ?: return false
+        val ex = exception(key)
+        return if (ex == null) p.segmentFor(day)?.intervalOn(day,zone) != null else ex.actual() != null || ex.previous() != null
+    }
+    fun changedSources() = buildSet {
+        addAll(roots.keys)
+        for ((key,ex) in exceptions) if (ex?.actual() == null && ex?.previous() == null) add(key.scheduleId)
+        for ((id,t) in edited) if (t.owner == Owner.REMOVED) add(id)
+    }
     private fun scheduleRow(s: ScheduleSummary, key: OccurrenceKey.Schedule, interval: ExactInterval, occurrenceVersion: Long): AgendaOccurrence {
         val t = if (s.role == null) edited[s.id] ?: task(s.id) else null
         return AgendaOccurrence(key, s.role?.label() ?: requireNotNull(t).title, t?.notes.orEmpty(), interval.startMillis, interval.endMillis,
@@ -109,11 +123,29 @@ internal class AgendaDraft(private val dao: ScheduleDao, private val courses: Co
             }
         }
     }
+    fun pending(key: OccurrenceKey.Schedule): PendingOccurrence? {
+        if (key.originalDay == null) return null
+        val root = current(key.scheduleId) ?: return null
+        if (!root.enabled || root.role != null || root.pattern !is SchedulePattern.Series) return null
+        val ex = exception(key) ?: return null
+        val previous = ex.previous() ?: return null
+        val t = task(key.scheduleId)
+        if (t.owner != Owner.QUEUE && t.owner != Owner.FRAME) return null
+        val rootVersion = if (root.id in roots) version else stored(root.id)?.header?.root?.version ?: version
+        return PendingOccurrence(key,t.title,t.notes,t.owner,t.icon,previous,marks[key] ?: dao.completed(key.storageKey()),maxOf(rootVersion,ex.version))
+    }
+
+    fun hold(key: OccurrenceKey.Schedule, actual: AgendaOccurrence) {
+        rememberKey(key)
+        exceptions[key] = ExceptionRow(key.scheduleId,requireNotNull(key.originalDay),null,null,version,actual.startMillis,actual.endMillis)
+    }
+
     fun override(cmd: PlannerCommand.SetOccurrenceOverride) {
         val key = cmd.key; val id = key.scheduleId; val day = key.originalDay ?: invalid("Select a dated occurrence.", "请选择具体日期的发生项。")
         val s = current(id) ?: invalid("This series no longer exists.", "该系列已不存在。")
         val p = s.pattern as? SchedulePattern.Series ?: invalid("This event is not a series.", "该事件不是重复系列。")
-        if (resolve(key) == null) invalid("This occurrence no longer exists.", "这次事件已不存在。")
+        val held = pending(key)
+        if (resolve(key) == null && (held == null || cmd.scope != EditScope.THIS)) invalid("Select an existing occurrence; a tray occurrence can only change itself.", "请选择有效发生项；待排项只可修改这次。")
         val edit = cmd.edit
         if (cmd.scope == EditScope.THIS) {
             val i = when (edit) {
@@ -123,7 +155,7 @@ internal class AgendaDraft(private val dao: ScheduleDao, private val courses: Co
             }
             rememberKey(key)
             val normal = p.segmentFor(day)?.intervalOn(day,zone)
-            exceptions[key] = if (i != null && i == normal) null else ExceptionRow(id,day,i?.startMillis,i?.endMillis,version)
+            exceptions[key] = if (held == null && i != null && i == normal) null else ExceptionRow(id,day,i?.startMillis,i?.endMillis,version)
             return
         }
         val all = cmd.scope == EditScope.ALL
@@ -150,16 +182,24 @@ internal class AgendaDraft(private val dao: ScheduleDao, private val courses: Co
             }
             is OccurrenceEdit.MoveThis -> invalid("Choose a series time or rule to edit multiple occurrences.", "多次修改须选择系列时刻或重复规则。")
         }
-        val enabled = next.isNotEmpty() || dao.exceptions(id).any { it.startMillis != null && it.originalDay < day } ||
-            exceptions.any { (k,v) -> k.scheduleId == id && v?.startMillis != null && k.originalDay!! < day }
+        val enabled = next.isNotEmpty() || dao.exceptions(id).any { ex -> ex.originalDay < day &&
+            OccurrenceKey.Schedule(id,ex.originalDay) !in exceptions && (ex.startMillis != null || ex.pendingStartMillis != null) } ||
+            exceptions.any { (k,v) -> k.scheduleId == id && k.originalDay!! < day && (v?.startMillis != null || v?.pendingStartMillis != null) }
         set(id,SchedulePattern.Series(next),enabled)
     }
-    fun complete(cmd: PlannerCommand.SetOccurrenceCompletion): AgendaOccurrence {
+    data class CompletionIdentity(val taskId: String?, val repeating: Boolean)
+    fun complete(cmd: PlannerCommand.SetOccurrenceCompletion, record: (Boolean,AgendaOccurrence?,PendingOccurrence?) -> Unit): CompletionIdentity {
         val key = cmd.key
-        val actual = resolve(key) ?: invalid("This occurrence no longer exists.", "这次事件已不存在。")
-        if (cmd.expectedVersion != null && actual.version != cmd.expectedVersion) invalid("This notification is out of date.", "该通知对应的事件已改变。")
+        val actual = resolve(key)
+        val held = if (actual == null && key is OccurrenceKey.Schedule) pending(key) else null
+        if (actual == null && held == null) invalid("This occurrence no longer exists.", "这次事件已不存在。")
+        if (cmd.expectedVersion != null && (actual == null || actual.version != cmd.expectedVersion)) invalid("This notification is out of date.", "该通知对应的事件已改变。")
+        record(actual?.completed ?: requireNotNull(held).completed,actual,held)
         rememberKey(key); marks[key] = cmd.completed
-        return actual
+        return CompletionIdentity(actual?.taskId ?: held?.key?.scheduleId, held != null || actual?.repeating == true)
+    }
+    fun markOnce(id: String, done: Boolean) {
+        if (current(id)?.pattern is SchedulePattern.Once) marks[OccurrenceKey.Schedule(id)] = done
     }
     fun reminders(subject: ReminderSubject, policy: ReminderPolicy) {
         if (policy.inherit && (subject !is ReminderSubject.Occurrence || policy.rules.isNotEmpty()))
@@ -261,10 +301,17 @@ internal class AgendaDraft(private val dao: ScheduleDao, private val courses: Co
             changes.add(PlannerChange("schedule:$id",before?.let { snap(it,true) },next?.let { snap(it,false) }))
         }
         for ((key, before) in oldOccurrences) {
-            val after = resolve(key)
-            fun AgendaOccurrence.snap() = OccurrenceSnapshot(key,title,ExactInterval(startMillis,endMillis),completed,zone.id)
-            val a = before?.snap(); val b = after?.snap()
-            if (a != b) changes.add(PlannerChange(key.storageKey(),a,b))
+            val after = resolve(key)?.snap() ?: (key as? OccurrenceKey.Schedule)?.let(::pending)?.snap()
+            if (before != after) {
+                val reviewed = after?.let {
+                    val interval = it.interval
+                    if (interval == null || key !is OccurrenceKey.Schedule || key !in exceptions || interval == before?.interval) it else {
+                        val end = if (interval.point) Math.addExact(interval.startMillis,1) else interval.endMillis
+                        it.copy(overlapCount = between(interval.startMillis,end).count { o -> o.key != key } + courses.intersecting(interval.startMillis,end).size)
+                    }
+                }
+                changes.add(PlannerChange(key.storageKey(),before,reviewed))
+            }
         }
         val ruleWrites = linkedMapOf<ReminderSubject, ReminderPolicy?>()
         for ((subject, policy) in policies) {

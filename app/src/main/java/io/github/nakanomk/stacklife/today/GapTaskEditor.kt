@@ -15,12 +15,16 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.nakanomk.stacklife.WorkspaceViewModel
+import io.github.nakanomk.stacklife.ReadState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.nakanomk.stacklife.energy.EffortField
+import io.github.nakanomk.stacklife.workspace.StepsHeading
+import io.github.nakanomk.stacklife.workspace.TaskStepsEditor
 import io.github.nakanomk.stacklife.appearance.PlannerAlertDialog
 import io.github.nakanomk.stacklife.appearance.ClockWheelField
 import io.github.nakanomk.stacklife.appearance.DurationWheelField
 import io.github.nakanomk.stacklife.planner.*
 import io.github.nakanomk.stacklife.reminders.ReminderRuleFields
-import io.github.nakanomk.stacklife.reminders.ReminderRuleLabel
 import kotlinx.serialization.json.Json
 import io.github.nakanomk.stacklife.workspace.ActionPill
 import io.github.nakanomk.stacklife.workspace.SaveOutcome
@@ -33,6 +37,12 @@ internal fun GapTaskEditor(plan: DayPlan, start: Long, end: Long, revision: Long
     val zone = plan.day.zone
     val initial = remember(start, zone) { Instant.ofEpochMilli(start).atZone(zone) }
     var title by rememberSaveable { mutableStateOf("") }
+    val prefs by remember(model) { model.read<EnergyPreferencesView>(PlannerQuery.EnergyPreferences) }.collectAsStateWithLifecycle(initialValue = ReadState.Loading)
+    val energy = (prefs as? ReadState.Loaded)?.value?.settings
+    var effort by rememberSaveable { mutableStateOf<EffortLevel?>(null) }
+    var stepsJson by rememberSaveable { mutableStateOf("[]") }
+    val steps = remember(stepsJson) { stepsJson.taskSteps() }
+    var invalidSteps by remember { mutableIntStateOf(0) }
     var minuteOfDay by rememberSaveable { mutableIntStateOf(initial.hour * 60 + initial.minute) }
     var minutes by rememberSaveable { mutableIntStateOf(minOf(30L, (end - start) / MINUTE_MS).toInt()) }
     var offsetId by rememberSaveable { mutableStateOf(initial.offset.id) }
@@ -56,9 +66,11 @@ internal fun GapTaskEditor(plan: DayPlan, start: Long, end: Long, revision: Long
         atMillis !in start until end || atMillis + minutes * MINUTE_MS > end -> stringResource(R.string.today_outside_gap)
         else -> null
     }
-    val changes = remember(title, atMillis, minutes, policy, problem) {
-        if (atMillis == null || title.isBlank() || problem != null) emptyList() else buildList {
-            add(PlannerCommand.TaskAdd(TaskInput(title.trim(), minutes = minutes, ref = "task")))
+    val invalid = steps.any { it.title.isBlank() }
+    val changes = remember(title, atMillis, minutes, policy, problem, energy, effort, steps) {
+        if (atMillis == null || title.isBlank() || problem != null || energy == null || invalid) emptyList() else buildList {
+            add(PlannerCommand.TaskAdd(TaskInput(title.trim(), minutes = minutes, ref = "task", steps = steps)))
+            if (energy.enabled && effort != null) add(PlannerCommand.SetEventEffort(EnergySubject.Task("@task"), effort, revision))
             add(PlannerCommand.SetSchedule("@task", SchedulePattern.Once(ExactInterval(atMillis, atMillis + minutes * MINUTE_MS)), expectedRevision = revision))
             if (!policy.inherit) add(PlannerCommand.SetReminders(subject, policy, revision))
         }
@@ -76,16 +88,23 @@ internal fun GapTaskEditor(plan: DayPlan, start: Long, end: Long, revision: Long
                     label = { Text("UTC${choice.id}") }, enabled = editable)
             }
             DurationWheelField(stringResource(R.string.today_duration_minutes), minutes, editable, Modifier.testTag("gap-duration")) { minutes = it }
-            ReminderRuleFields(policy, allowInherit = true, allowAbsolute = true, enabled = editable) { if (editable) ruleJson = Json.encodeToString(it) }
-            if (policy.inherit) for (rule in initialReminderPolicy.rules) Text(ReminderRuleLabel(rule.time), style = MaterialTheme.typography.bodyMedium)
+            ReminderRuleFields(policy, allowInherit = true, allowAbsolute = true, enabled = editable,
+                inheritedRules = initialReminderPolicy.rules) { if (editable) ruleJson = Json.encodeToString(it) }
+            if (prefs == ReadState.ReadFailed) Text(stringResource(R.string.ui_read_failed))
+            if (energy?.enabled == true) {
+                io.github.nakanomk.stacklife.workspace.SectionTitle(io.github.nakanomk.stacklife.i18n.uiText("Effort", "耗力量级"))
+                EffortField(effort, null, null, 0) { if (editable) effort = it }
+            }
+            StepsHeading(steps)
+            TaskStepsEditor(steps, { stepsJson = it.stepsJson() }, editable, focusInvalid = invalidSteps)
             val valid = ScheduleReview(model, changes, revision)
             SideEffect { reviewed = valid }
             (problem ?: rejection)?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error) }
         }
     }, dismissButton = { ActionPill(stringResource(R.string.today_cancel), close, enabled = editable) }, confirmButton = {
-        ActionPill(stringResource(R.string.today_add_and_schedule), enabled = editable && reviewed && changes.isNotEmpty(),
+        ActionPill(stringResource(R.string.today_add_and_schedule), enabled = editable && (invalid || reviewed && changes.isNotEmpty()),
             prominent = true, modifier = Modifier.testTag("gap-save"), onClick = {
-                if (atMillis != null) {
+                if (invalid) invalidSteps++ else if (atMillis != null) {
                     rejection = null
                     submission.submit { model.startReviewed(changes, revision) }
                 }

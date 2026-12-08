@@ -208,18 +208,22 @@ class BackupDeviceTest {
             val host = android.appwidget.AppWidgetHost(target.target, 0x534C4232)
             val component = android.content.ComponentName(target.target, io.github.nakanomk.stacklife.widget.WeekWidgetProvider::class.java)
             val picked = io.github.nakanomk.stacklife.widget.PICKED_WEEK
-            fun bind(): Int {
+            fun bind(provider: android.content.ComponentName = component): Int {
                 val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
                 val id = host.allocateAppWidgetId()
                 automation.adoptShellPermissionIdentity(android.Manifest.permission.BIND_APPWIDGET)
-                try { assertTrue(manager.bindAppWidgetIdIfAllowed(id, component)) } finally { automation.dropShellPermissionIdentity() }
+                try { assertTrue(manager.bindAppWidgetIdIfAllowed(id, provider)) } finally { automation.dropShellPermissionIdentity() }
                 return id
             }
             try {
                 val existing = bind()
+                val tipProvider = android.content.ComponentName(target.target, io.github.nakanomk.stacklife.widget.TipWidgetProvider::class.java)
+                val oldTip = bind(tipProvider)
                 manager.updateAppWidgetOptions(existing, android.os.Bundle().apply { putLong(picked, 11L) })
                 val prefs = DevicePreferences(true, AppLocales.choice(target.app), target.updates.logicalPreferences(),
-                    listOf(WidgetTemplate(io.github.nakanomk.stacklife.widget.WidgetKind.WEEK, 4, null, null)))
+                    listOf(WidgetTemplate(WidgetKind.WEEK, 4, null, null), WidgetTemplate(WidgetKind.TIP, null, null, null)))
+                assertTrue(runCatching { WidgetTemplate(WidgetKind.TIP, null, 1, 0) }.isFailure)
+                assertTrue(runCatching { target.device.read(archiveJson.encodeToString(prefs).encodeToByteArray(), null, 2) }.isFailure)
                 target.apply(target.device.read(archiveJson.encodeToString(prefs).encodeToByteArray(), null))
                 BackupWidgetTemplates.applyToNew(target.app, manager, intArrayOf(existing), io.github.nakanomk.stacklife.widget.WidgetKind.WEEK)
                 assertEquals(11L, manager.getAppWidgetOptions(existing).getLong(picked))
@@ -232,6 +236,12 @@ class BackupDeviceTest {
                 val second = bind()
                 BackupWidgetTemplates.applyToNew(target.app, manager, intArrayOf(second), io.github.nakanomk.stacklife.widget.WidgetKind.WEEK)
                 assertFalse(manager.getAppWidgetOptions(second).containsKey(picked))
+                BackupWidgetTemplates.applyToNew(target.app,manager,intArrayOf(oldTip),WidgetKind.TIP)
+                val freshTip = bind(tipProvider)
+                BackupWidgetTemplates.applyToNew(target.app,manager,intArrayOf(freshTip),WidgetKind.TIP)
+                assertFalse(manager.getAppWidgetOptions(oldTip).getBoolean("stacklife.archive.templateApplied"))
+                assertTrue(manager.getAppWidgetOptions(freshTip).getBoolean("stacklife.archive.templateApplied"))
+                assertFalse(manager.getAppWidgetOptions(freshTip).containsKey(io.github.nakanomk.stacklife.widget.PAGE_START))
             } finally { host.deleteHost() }
         }
     }

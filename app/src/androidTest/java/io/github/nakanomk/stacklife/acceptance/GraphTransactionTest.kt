@@ -176,6 +176,52 @@ class GraphTransactionTest {
         }
     }
 
+    @Test fun templatesGenerateFreshStepIdentitiesAndOwnedFramesRetainSavedProgress() = runBlocking {
+        val definition = listOf(TaskStep("one"," Plan ",true),TaskStep("two","Review 📚"))
+        val p = store.proposal(GraphCreate("Procedure","g"),GraphPatch("@g",listOf(AddNode("Run",ref="n",steps=definition))))
+        accept(p); val g = p.refs.getValue("g"); val n = p.refs.getValue("n")
+        val normalized = listOf(TaskStep("one","Plan"),TaskStep("two","Review 📚"))
+        assertEquals(normalized,graph(g).nodes.single().steps)
+        store.apply(GraphQueue(g,n),GraphQueue(g,n),GraphFrame(g,n))
+        val ws = store.state(); val f = ws.frames.single(); val entry = f.items.single()
+        val copies = ws.queue.map { it.steps } + listOf(entry.steps)
+        for (s in copies) { assertEquals(normalized.map { it.title },s.map { it.title }); assertTrue(s.none { it.checked }) }
+        val allIds = (copies + listOf(normalized)).flatten().map { it.id }; assertEquals(allIds.toSet().size,allIds.size)
+        val ordered = listOf(entry.steps.last().copy(checked=true),entry.steps.first())
+        store.apply(TaskEdit(entry.taskId,steps=ordered,expectedFrameId=f.id,expectedRevision=ws.revision),
+            TaskEdit(entry.taskId,minutes=45,expectedFrameId=f.id),GraphPatch(g,listOf(EditNode(n,steps=emptyList()))))
+        store.reopen(); val frozen = store.state().frames.single().items.single()
+        assertEquals(entry.steps,frozen.steps); assertEquals(ordered,frozen.current!!.steps); assertTrue(graph(g).nodes.single().steps.isEmpty())
+        store.apply(FrameRestore(f.id,RestoreMode.ALL)); assertEquals(ordered,store.state().queue.single { it.id == entry.taskId }.steps)
+        val before = store.state()
+        for (bad in listOf(listOf(TaskStep("x","   ")),listOf(TaskStep("x","First"),TaskStep("x","Second")))) {
+            assertTrue(store.api.preview(listOf(TaskAdd(TaskInput("Rollback")),TaskEdit(entry.taskId,steps=bad))) is PreviewResult.Rejected)
+            assertEquals(before,store.state())
+        }
+    }
+
+    @Test fun heldLinkRemainsAddressableAndItsReferenceFrameNeverAcquiresAnInterval() = runBlocking {
+        val date = LocalDate.of(2026,9,7); val d = date.toEpochDay()
+        val steps = listOf(TaskStep("x","Shared",true))
+        val p = store.proposal(TaskAdd(TaskInput("Held",ref="t",steps=steps)),
+            SetSchedule("@t",SchedulePattern.Series(listOf(SeriesSegment(d,600,campusZone.id,20)))),
+            GraphCreate("Linked","g"),GraphPatch("@g",listOf(LinkExisting(GraphLink.Occurrence("@t",d),ref="n"))))
+        accept(p); val id = p.refs.getValue("t"); val g = p.refs.getValue("g"); val n = p.refs.getValue("n")
+        val link = GraphLink.Occurrence(id,d); val previous = source(link)!!.occurrence!!.let { ExactInterval(it.startMillis,it.endMillis) }
+        store.apply(ReturnScheduledTaskToTray(link.key(),store.state().revision),GraphFrame(g,n,"snapshot"))
+        val saved = store.state().frames.single().items.single()
+        assertEquals(link,saved.link); assertTrue(saved.pendingOccurrence && saved.referenceOnly); assertNull(saved.occurrenceInterval); assertEquals(steps,saved.steps)
+        assertTrue(page(g,date,LinkFilter.DAY).items.none { it.link == link })
+        assertTrue(page(g,date).items.any { it.link == link && it.startMillis == null && !it.state.scheduled })
+        store.apply(GraphPatch(g,listOf(SetLinkedCompletion(n,true))),TaskEdit(id,steps=emptyList()))
+        store.reopen(); val node = graph(g).nodes.single()
+        assertFalse(node.linkState!!.missing); assertTrue(node.linkState!!.completed); assertFalse(node.linkState!!.scheduled); assertTrue(node.steps.isEmpty())
+        assertEquals(Owner.QUEUE,source(link)!!.owner); assertTrue(source(link)!!.pending!!.completed); assertEquals(saved,store.state().frames.single().items.single())
+        store.apply(GraphPatch(g,listOf(SetLinkedCompletion(n,false))),SetOccurrenceOverride(link.key(),EditScope.THIS,OccurrenceEdit.MoveThis(previous)))
+        val live = source(link)!!.occurrence!!; assertFalse(live.completed); assertEquals(previous.startMillis,live.startMillis)
+        assertEquals(saved,store.state().frames.single().items.single())
+    }
+
     @Test fun datedLinksKeepOriginalDayAcrossMovesAndCompleteExactlyOneOccurrence() = runBlocking {
         val date = LocalDate.of(2026, 9, 7)
         val firstDay = date.toEpochDay()

@@ -78,6 +78,13 @@ internal object AppLocales {
 }
 
 open class LocalizedActivity : ComponentActivity() {
+    internal val windowDisplayModes by lazy(LazyThreadSafetyMode.NONE) { io.github.nakanomk.stacklife.appearance.WindowDisplayModes(this) }
+
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        lifecycle.addObserver(windowDisplayModes)
+    }
+
     override fun attachBaseContext(base: Context) {
         val locale = AppLocales.sync(base)
         val configuration = if (locale == base.resources.configuration.locales[0]) base

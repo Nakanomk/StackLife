@@ -149,7 +149,7 @@ class WorkspaceTransferTest {
             ui.onNodeWithTag("workspace-transfer", useUnmergedTree = true).assertDoesNotExist()
             ui.mainClock.autoAdvance = true
             frame.performClick()
-            val restore = button(R.string.ui_restore_all).performScrollTo()
+            val restore = button(R.string.ui_restore_all).assertIsDisplayed()
             ui.mainClock.autoAdvance = false
             restore.performClick()
             val restored = result { it.queue.map(QueueTask::id) == listOf(first, second) }
@@ -188,7 +188,7 @@ class WorkspaceTransferTest {
         tag("queue-push").performClick()
         val frame = result { it.queue.isEmpty() }.frames.single()
         tag("frame:${frame.id}").performClick()
-        button(R.string.ui_restore_all).performScrollTo().performClick()
+        button(R.string.ui_restore_all).assertIsDisplayed().performClick()
         val restored = result { it.frames.isEmpty() && it.queue == before.queue }
         val close = hasContentDescription(ui.activity.getString(R.string.ui_close_panel)) and hasClickAction() and
             hasAnyAncestor(hasTestTag("push-feedback"))
@@ -245,7 +245,7 @@ class WorkspaceTransferTest {
                 packing.height < expanded - 1f && packing.height > folded + 1f)
             ui.mainClock.autoAdvance = true
             frame.performClick()
-            val restore = button(R.string.ui_restore_all).performScrollTo()
+            val restore = button(R.string.ui_restore_all).assertIsDisplayed()
             ui.mainClock.autoAdvance = false
             restore.performClick()
             val restored = result { it.queue.size == ids.size }
@@ -314,11 +314,14 @@ class WorkspaceTransferTest {
         val frame = before.frames.single(); val x = before.queue.single(); val (a, b) = frame.items
         attach()
         button(R.string.ui_stack).performClick(); tag("frame:${frame.id}").performClick()
-        button(R.string.ui_select_to_restore).performScrollTo().performClick()
+        button(R.string.ui_select_to_restore).assertIsDisplayed().performTouchInput { click() }
+        val restore = button(R.string.ui_restore_selected)
+        val footer = restore.assertIsDisplayed().assertIsNotEnabled().fetchSemanticsNode().boundsInRoot
         val pick = hasText("B") and isToggleable()
         ui.onNode(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.ScrollToIndex)).performScrollToNode(pick)
-        ui.onNode(pick).performClick()
-        button(R.string.ui_restore_selected).performClick()
+        ui.onNode(pick).performScrollTo().assertIsDisplayed().performTouchInput { click() }
+        assertEquals(footer, restore.assertIsEnabled().fetchSemanticsNode().boundsInRoot)
+        restore.performTouchInput { click() }
         tag("task:${b.taskId}").assertIsDisplayed()
         val after = result { it.frames.singleOrNull()?.remaining == 1 }
         assertEquals(listOf(x.id, b.taskId), after.queue.map { it.id })
@@ -336,7 +339,7 @@ class WorkspaceTransferTest {
             PlannerCommand.FrameCreate("F", listOf(TaskInput("A"))), PlannerCommand.SetRestorePolicy(RestorePolicy.SWAP))
         val id = before.frames.single().items.single().taskId
         attach(); button(R.string.ui_stack).performClick(); tag("frame:${before.frames.single().id}").performClick()
-        button(R.string.ui_restore_all).performScrollTo().performClick()
+        button(R.string.ui_restore_all).assertIsDisplayed().performClick()
         tag("task:$id").assertIsDisplayed().assertTextContains("A")
         button(R.string.ui_queue).assertIsSelected()
         ui.onNodeWithTag("task:${before.queue.single().id}").assertDoesNotExist()
@@ -356,7 +359,7 @@ class WorkspaceTransferTest {
         val moved = frame.items.single().taskId
         attach(); tag("queue").assertIsDisplayed()
         button(R.string.ui_stack).performClick(); tag("frame:${frame.id}").performClick()
-        button(R.string.ui_restore_all).performScrollTo().performClick()
+        button(R.string.ui_restore_all).assertIsDisplayed().performClick()
         tag("task:$moved").assertIsDisplayed()
         ui.onNodeWithTag("workspace-transfer", useUnmergedTree = true).assertDoesNotExist()
         assertEquals(before.queue.map { it.id } + moved, runBlocking { store.state() }.queue.map { it.id })

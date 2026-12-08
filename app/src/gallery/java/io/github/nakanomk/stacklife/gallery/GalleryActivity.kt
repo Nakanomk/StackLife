@@ -166,7 +166,7 @@ private fun Catalog(options: GalleryOptions, update: (GalleryOptions) -> Unit) {
         title = { Text(uiText("Source and exercise", "来源与验收用例")) },
         text = { SelectionContainer { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(entry.source); Text(entry.license); Text(entry.adaptation)
-            TextButton(onClick = {
+            if (entry.id.startsWith("workflow-")) Text(entry.file) else TextButton(onClick = {
                 noBrowser = try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))); false }
                 catch (_: ActivityNotFoundException) { true }
                 catch (_: SecurityException) { true }

@@ -18,15 +18,22 @@ internal class GraphLinkReader(db: PlannerDatabase) {
             is GraphLink.Task -> {
                 val task = graphs.linkableTask(link.taskId) ?: return null
                 LinkedSource(link, task.title, task.notes, task.minutes, task.owner, task.id, reader.load(task.id)?.summary(), null,
-                    frameId = task.frameId, queuePosition = task.queuePosition, icon = task.icon, scheduleDefaults = task.scheduleDefaultsJson.taskDefaults())
+                    frameId = task.frameId, queuePosition = task.queuePosition, icon = task.icon, scheduleDefaults = task.scheduleDefaultsJson.taskDefaults(), steps = task.stepsJson.taskSteps())
             }
             is GraphLink.Occurrence -> {
                 val series = reader.load(link.scheduleId) ?: return null
-                val occurrence = reader.resolve(link.key(), ZoneId.systemDefault(), series) ?: return null
+                val occurrence = reader.resolve(link.key(), ZoneId.systemDefault(), series)
+                if (occurrence == null) {
+                    val pending = reader.pending(link.key()) ?: return null
+                    val task = graphs.linkableTask(link.scheduleId) ?: return null
+                    return LinkedSource(link, task.title, task.notes, task.minutes, task.owner, task.id, series.summary(), null,
+                        task.frameId, task.queuePosition, task.icon, task.scheduleDefaultsJson.taskDefaults(), task.stepsJson.taskSteps(), pending)
+                }
                 val task = occurrence.taskId?.let { graphs.linkableTask(it) ?: return null }
                 LinkedSource(link, occurrence.title, occurrence.notes, task?.minutes ?: occurrence.elapsedMinutes(),
                     occurrence.owner, occurrence.taskId, series.summary(), occurrence,
-                    frameId = task?.frameId, queuePosition = task?.queuePosition, icon = occurrence.icon, scheduleDefaults = task?.scheduleDefaultsJson?.taskDefaults() ?: neutralDefaults)
+                    frameId = task?.frameId, queuePosition = task?.queuePosition, icon = occurrence.icon, scheduleDefaults = task?.scheduleDefaultsJson?.taskDefaults() ?: neutralDefaults,
+                    steps = task?.stepsJson?.taskSteps().orEmpty())
             }
         }
     }
@@ -82,6 +89,13 @@ internal class GraphLinkReader(db: PlannerDatabase) {
                     val index = dailyStart + i
                     items[index] = items[index].copy(state = items[index].state.copy(completed = true))
                 }
+            }
+            for (p in reader.pendingPool(includeCompleted = true)) {
+                if (owner != null && (if (owner == Owner.DONE) !p.completed else p.owner != owner)) continue
+                if (!p.title.contains(search, true) && !p.key.scheduleId.contains(search)) continue
+                if (total++ < query.offset || items.size == query.limit) continue
+                items.add(LinkCandidate(GraphLink.Occurrence(p.key.scheduleId, requireNotNull(p.key.originalDay)),
+                    p.title, LinkState(p.owner, p.completed, scheduled = false), linked = false))
             }
         }
         if (items.isNotEmpty()) {

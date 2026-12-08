@@ -99,6 +99,22 @@ internal suspend fun validateAttachmentTurn(profile: ServiceProfile, messages: J
 private fun invalidTurn(): Nothing = throw ChatProblem(uiText("Attach files or images to the current user message only.", "只能给本次发送的用户消息附加文件或图片。"))
 private fun imageNotReady(): Nothing = throw ChatProblem(uiText("An image is not ready or no longer available. Remove it or select it again.", "有图片尚未就绪或已失效，请移除或重新选择。"))
 
+private fun checkToolExchanges(messages: JsonArray, start: Int) {
+    if (start == messages.size) return
+    val ids = HashSet<String>()
+    var tail = start
+    while (tail < messages.size) {
+        val reply = messages[tail++].jsonObject
+        val calls = reply["tool_calls"] as? JsonArray ?: invalidTurn()
+        if (reply.string("role") != "assistant" || calls.isEmpty()) invalidTurn()
+        for (call in calls) {
+            val id = (call as? JsonObject)?.string("id") ?: invalidTurn()
+            val result = messages.getOrNull(tail++) as? JsonObject ?: invalidTurn()
+            if (id.isBlank() || !ids.add(id) || result.string("role") != "tool" || result.string("tool_call_id") != id) invalidTurn()
+        }
+    }
+}
+
 private data class UploadPart(val prefix: ByteString, val bytes: Long, val file: File)
 
 internal fun prepareBody(profile: ServiceProfile, messages: JsonArray, tools: JsonArray, attachments: TurnAttachments?): RequestBody {
@@ -119,17 +135,8 @@ internal fun prepareBody(profile: ServiceProfile, messages: JsonArray, tools: Js
         }
         if (lastUser < 0) invalidTurn()
         if (attachments != null) {
-            // After the explicit prompt the only valid suffix is completed tool exchanges from this send.
-            var tail = lastUser + 1
-            while (tail < messages.size) {
-                val reply = messages[tail].jsonObject
-                val result = messages.getOrNull(tail + 1) as? JsonObject ?: invalidTurn()
-                val call = (reply["tool_calls"] as? JsonArray)?.singleOrNull() as? JsonObject ?: invalidTurn()
-                val id = call.string("id") ?: invalidTurn()
-                if (reply.string("role") != "assistant" || result.string("role") != "tool" || result.string("tool_call_id") != id) invalidTurn()
-                tail += 2
-            }
             if (attachments.messageIndex != lastUser) invalidTurn()
+            checkToolExchanges(messages, lastUser + 1)
             if (!profile.supportsImages && attachments.entries.any { it.first is ChatImage }) throw ChatProblem(uiText(
                 "Image input is not enabled for this endpoint and model. Check the service settings or remove the images.",
                 "此服务地址和模型未启用图片输入。请检查服务配置或移除图片。"))
@@ -182,7 +189,7 @@ internal fun prepareBody(profile: ServiceProfile, messages: JsonArray, tools: Js
         }
         header.writeUtf8("],\"tools\":")
         if (tools === plannerToolDefinitions) header.write(standardToolBytes) else header.writeUtf8(tools.toString())
-        header.writeUtf8(",\"stream\":false,\"parallel_tool_calls\":false")
+        header.writeUtf8(",\"stream\":false,\"parallel_tool_calls\":true")
         if (profile.origin == ServicePreset.DeepSeek.baseUrl) header.writeUtf8(",\"thinking\":{\"type\":\"disabled\"}")
         val suffix = header.writeByte('}'.code).readByteString()
         val total = uploadLength + suffix.size

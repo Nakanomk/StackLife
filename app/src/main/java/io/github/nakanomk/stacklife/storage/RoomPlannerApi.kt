@@ -20,6 +20,7 @@ class RoomPlannerApi(private val db: PlannerDatabase, private val importCalendar
     private val imageExists: (String) -> Boolean = { false }, private val collectBackgrounds: (suspend () -> Unit)? = null,
     private val receiptTimeoutMillis: () -> Long = { 10_000L }, private val elapsed: () -> Long = SystemClock::elapsedRealtime,
     private val onPlannerChanged: () -> Unit = {},
+    private val clock: () -> java.time.Clock = { java.time.Clock.systemDefaultZone() },
     private val afterCommit: suspend () -> Unit = {}) : PlannerApi {
     private val dao = db.plannerDao()
     private val agenda = db.scheduleDao()
@@ -28,6 +29,7 @@ class RoomPlannerApi(private val db: PlannerDatabase, private val importCalendar
     private val courses = db.courseDao()
     private val graphs = db.graphDao()
     private val graphLinks = GraphLinkReader(db)
+    private val energy = EnergyReader(db)
     private val countdowns = db.countdownDao()
     private val reviewed = ConcurrentHashMap<String, ReviewedCourses>()
     // Publish the changeset only after the Room transaction has committed. Readers share this gate
@@ -40,7 +42,7 @@ class RoomPlannerApi(private val db: PlannerDatabase, private val importCalendar
     private val backupTables by lazy { BackupTables(db) }
     internal suspend fun exportBackupTables(parts: Set<BackupPart>, directory: java.io.File) =
         db.withTransaction { backupTables.export(parts, directory) }
-    internal fun readBackupTables(parts: Set<BackupPart>, directory: java.io.File, version: Int = 2) = backupTables.read(parts, directory, version)
+    internal fun readBackupTables(parts: Set<BackupPart>, directory: java.io.File, version: Int = 3) = backupTables.read(parts, directory, version)
     internal suspend fun planBackupTables(incoming: IncomingTables, photos: Map<String, String>, files: Map<String, String>) =
         db.withTransaction { backupTables.plan(incoming, photos, files) }
     internal suspend fun replaceBackupTables(incoming: IncomingTables, photos: Map<String, String>, files: Map<String, String>,
@@ -82,7 +84,14 @@ class RoomPlannerApi(private val db: PlannerDatabase, private val importCalendar
                     })
                     PlannerQuery.Settings -> PolicyView(settings.restorePolicy, decodeAppearance(settings.appearance), settings.onboardingVersion, settings.keepRestoredFrames)
                     is PlannerQuery.Schedule -> ScheduleView(settings.revision, reader.load(query.id)?.summary())
-                    is PlannerQuery.Occurrence -> OccurrenceView(settings.revision, db.readOccurrence(query.key, query.zone))
+                    is PlannerQuery.Occurrence -> {
+                        val actual = db.readOccurrence(query.key,query.zone)
+                        OccurrenceView(settings.revision,actual,if (actual == null) (query.key as? OccurrenceKey.Schedule)?.let(reader::pending) else null)
+                    }
+                    PlannerQuery.EnergyPreferences -> EnergyPreferencesView(settings.revision,energy.settings())
+                    is PlannerQuery.EnergyDay -> energy.days(query.date,query.date,query.zone,settings.revision).single()
+                    is PlannerQuery.EnergyHistory -> EnergyHistoryView(settings.revision,energy.days(query.from,query.through,query.zone,settings.revision))
+                    is PlannerQuery.EventEnergy -> energy.event(query.subject,settings.revision,clock())
                     is PlannerQuery.Reminders -> {
                         val p = agenda.policy(query.subject)
                         ReminderView(settings.revision, p, agenda.effectiveRules(query.subject, p))
@@ -101,7 +110,7 @@ class RoomPlannerApi(private val db: PlannerDatabase, private val importCalendar
                         for (o in fixed) all.add(if (o.completed) o.copy(course = requireNotNull(o.course).copy(completed = true)) else o)
                         all.sortWith(agendaOrder)
                         markScheduleConflicts(all)
-                        DayPlan(query, settings.revision, dao.dayTray().map { it.view() }, all)
+                        DayPlan(query, settings.revision, dao.dayTray().map { it.view() }, all, reader.pendingPool())
                     }
                     PlannerQuery.Terms -> {
                         val rows = courses.terms()
@@ -114,7 +123,7 @@ class RoomPlannerApi(private val db: PlannerDatabase, private val importCalendar
                     }
                     PlannerQuery.Countdowns -> CountdownsView(settings.revision, countdowns.list())
                     is PlannerQuery.Countdown -> CountdownView(settings.revision, countdowns.one(query.id))
-                    PlannerQuery.Graphs -> GraphList(graphs.list())
+                    PlannerQuery.Graphs -> GraphList(graphs.list(), settings.revision)
                     is PlannerQuery.Source -> SourceView(settings.revision, graphLinks.source(query.link))
                     is PlannerQuery.LinkableEvents -> graphLinks.page(query, settings.revision)
                     is PlannerQuery.Graph -> {
@@ -175,7 +184,8 @@ class RoomPlannerApi(private val db: PlannerDatabase, private val importCalendar
         return items.map { (item,current) ->
             val saved = item.savedSchedule()
             FrameEntry(item.taskId,item.originalPosition,item.title,item.notes,item.minutes,saved?.schedule,
-                current?.view(loaded[current.id]?.summary()), item.referenceOnly, item.occurrenceDay, saved?.occurrenceInterval, item.icon, item.scheduleDefaultsJson.taskDefaults())
+                current?.view(loaded[current.id]?.summary()), item.referenceOnly, item.occurrenceDay, saved?.occurrenceInterval, item.icon, item.scheduleDefaultsJson.taskDefaults(),
+                item.stepsJson.taskSteps(), item.pendingOccurrence)
         }
     }
 
@@ -190,7 +200,7 @@ class RoomPlannerApi(private val db: PlannerDatabase, private val importCalendar
 
     override suspend fun preview(commands: List<PlannerCommand>): PreviewResult {
         val proposal = try {
-            db.withTransaction { BatchDraft(dao, courses, graphs, agenda, reviewed, dao.settings() ?: SettingsRow(), graphLinks::source, countdowns, imageExists).plan(commands) }
+            db.withTransaction { BatchDraft(dao, courses, graphs, agenda, reviewed, dao.settings() ?: SettingsRow(), graphLinks::source, countdowns, imageExists, db.energyDao(),clock()).plan(commands) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: InvalidCommand) {
@@ -217,11 +227,11 @@ class RoomPlannerApi(private val db: PlannerDatabase, private val importCalendar
                 val result = db.withTransaction {
                     if ((dao.settings()?.revision ?: 0L) != proposal.baseRevision)
                         return@withTransaction CommitResult.Rejected(CommitFailure.STALE_PREVIEW, uiText("The workspace has changed. Preview again.", "工作台已有变更，请重新预览。"))
-                    fun apply() = proposal.applyTo(dao, courses, graphs, agenda, countdowns, imageExists)
+                    fun apply() = proposal.applyTo(dao, courses, graphs, agenda, countdowns, db.energyDao(), clock(), imageExists)
                     if (proposal.reversible) {
                         val now = elapsed()
                         val deadline = now + receiptTimeoutMillis().coerceIn(0L, Long.MAX_VALUE - now)
-                        captured = WorkspaceReceipt.capture(db, proposalId, deadline, proposal.effects.single(), ::apply)
+                        captured = WorkspaceReceipt.capture(db, proposalId, deadline, proposal.effects.single(), proposal.energy, ::apply)
                     } else apply()
                     CommitResult.Applied(proposal.settings.revision, proposalId, proposal.effects, proposal.refs, captured?.deadline)
                 }
@@ -310,6 +320,7 @@ internal class Proposal(
     private val courses: List<CourseWrites>,
     private val graphs: List<GraphWrites>,
     private val countdowns: CountdownWrites?,
+    val energy: EnergyWrites,
     val refs: Map<String, String>,
     val effects: List<WorkspaceEffect>,
     private val deletedFrames: Set<String>,
@@ -317,7 +328,7 @@ internal class Proposal(
     val agendaChanged: Boolean,
     val backgroundsChanged: Boolean,
 ) {
-    fun applyTo(dao: PlannerDao, courseDao: CourseDao, graphDao: GraphDao, agendaDao: ScheduleDao, countdownDao: CountdownDao, imageExists: (String)->Boolean) {
+    fun applyTo(dao: PlannerDao, courseDao: CourseDao, graphDao: GraphDao, agendaDao: ScheduleDao, countdownDao: CountdownDao, energyDao: EnergyDao, clock: java.time.Clock, imageExists: (String)->Boolean) {
         countdowns?.requireImages(imageExists)
         if (backgroundsChanged) changes.firstOrNull { it.entityId == "appearance" }?.let { change ->
             val old = (change.before as AppearanceSnapshot).value.backgroundIds()
@@ -332,6 +343,7 @@ internal class Proposal(
         if (items.isNotEmpty()) dao.insertItems(items)
         for (write in courses) write.applyTo(courseDao)
         scheduleWrites.apply(agendaDao)
+        energy.apply(energyDao,clock)
         for (id in deletedFrames) {
             dao.deleteFrameItems(id)
             check(dao.deleteEmptyFrame(id) == 1)

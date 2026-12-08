@@ -19,6 +19,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.nakanomk.stacklife.RootPane
+import io.github.nakanomk.stacklife.LocalWorkflowNavigation
+import io.github.nakanomk.stacklife.i18n.uiText
 import io.github.nakanomk.stacklife.RootToolbar
 import io.github.nakanomk.stacklife.appearance.PlannerDropdownMenu
 import io.github.nakanomk.stacklife.ReadPanel
@@ -88,9 +90,10 @@ internal fun TodayRoute(
             val query = remember(index, zone) { PlannerQuery.Day(firstDay.plusDays(index.toLong()), zone) }
             val state by remember(model, query) { model.day(query) }.collectAsStateWithLifecycle(initialValue = ReadState.Loading)
             ReadPanel(state) { plan ->
-                val editTray: (String) -> Unit = { id -> plan.tray.find { it.id == id }?.let {
-                    onEdit(SlotEditorKey(it.id, it.title, query.date.toEpochDay(), zone.id, it.minutes, plan.revision))
-                } }
+                val editTray: (TrayEntry) -> Unit = { row ->
+                    onEdit(SlotEditorKey(row.key.scheduleId, row.title, query.date.toEpochDay(), zone.id, row.minutes, plan.revision,
+                        row.key.takeIf { row is TrayEntry.Occurrence }))
+                }
                 val editEvent: (AgendaOccurrence) -> Unit = { item ->
                     val key = item.key as OccurrenceKey.Schedule
                     onEdit(SlotEditorKey(key.scheduleId, item.title, query.date.toEpochDay(), zone.id,
@@ -145,13 +148,34 @@ internal fun TodayRoute(
 @Composable
 private fun DayBody(
     plan: DayPlan, placement: TimeGridPlacement, actions: WorkspaceViewModel, checkSlot: suspend (PlannerCommand) -> String?,
-    editTray: (String) -> Unit, onEdit: (AgendaOccurrence) -> Unit, openCourse: (ScheduledCourse) -> Unit, onMore: (TimeGridPlacement.Overflow) -> Unit, onAdd: () -> Unit, positionNow: Boolean, revealKey: OccurrenceKey?, onPositioned: () -> Unit,
+    editTray: (TrayEntry) -> Unit, onEdit: (AgendaOccurrence) -> Unit, openCourse: (ScheduledCourse) -> Unit, onMore: (TimeGridPlacement.Overflow) -> Unit, onAdd: () -> Unit, positionNow: Boolean, revealKey: OccurrenceKey?, onPositioned: () -> Unit,
     top: Dp, clearance: Dp, trayOpen: Boolean, toggleTray: () -> Unit,
 ) {
     var pendingId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingStart by rememberSaveable { mutableLongStateOf(0L) }; var pendingRevision by rememberSaveable { mutableLongStateOf(0L) }
     var pendingDuration by rememberSaveable { mutableStateOf<Long?>(null) }
-    val submission = rememberSubmission(actions) { if (it == io.github.nakanomk.stacklife.workspace.SaveOutcome.APPLIED) pendingId=null }
+    var completedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var completedDay by rememberSaveable { mutableStateOf<Long?>(null) }
+    var returning by rememberSaveable { mutableStateOf(false) }
+    var returnError by rememberSaveable { mutableStateOf<String?>(null) }
+    val submission = rememberSubmission(actions, onError = { returnError = it }) { outcome ->
+        if (outcome == io.github.nakanomk.stacklife.workspace.SaveOutcome.APPLIED) {
+            pendingId = null; completedId = null
+            if (returning && !trayOpen) toggleTray()
+        }
+        returning = false
+    }
+    completedId?.let { id ->
+        val key = OccurrenceKey.Schedule(id, completedDay)
+        val confirm = uiText("Reopen and return to tray", "重新打开并移回待排")
+        io.github.nakanomk.stacklife.appearance.PlannerAlertDialog(onDismissRequest = { if (!submission.busy) completedId = null },
+            title = { Text(confirm) }, text = {
+                Text(if (pendingRevision != plan.revision) stringResource(R.string.slot_stale)
+                    else returnError ?: plan.occurrences.firstOrNull { it.key == key }?.title.orEmpty())
+            }, confirmButton = { TextButton(enabled = pendingRevision == plan.revision && !submission.busy, onClick = {
+                returning = true; submission.submit { actions.startReviewed(returnBatch(key, true, pendingRevision), pendingRevision) }
+            }) { Text(confirm) } }, dismissButton = { TextButton(enabled = !submission.busy, onClick = { completedId = null }) { Text(stringResource(R.string.ui_cancel)) } })
+    }
     pendingId?.let { id ->
         val command=PlannerCommand.PlaceTask(id,pendingStart,plan.day.zone.id,pendingDuration,expectedRevision=pendingRevision)
         val batch=listOf(command); var valid by remember(command) { mutableStateOf(false) }
@@ -197,7 +221,16 @@ private fun DayBody(
         onPositioned()
     }
     val send: (PlannerCommand) -> Unit = { command ->
-        if (command is PlannerCommand.PlaceTask && plan.tray.firstOrNull { it.id==command.id }?.scheduleDefaults != neutralDefaults) {
+        if (command is PlannerCommand.ReturnScheduledTaskToTray) {
+            val event = plan.occurrences.firstOrNull { it.key == command.key }
+            if (event?.taskId != null && command.expectedRevision == plan.revision) {
+                if (event.completed) {
+                    returnError = null; completedId = command.key.scheduleId; completedDay = command.key.originalDay; pendingRevision = command.expectedRevision
+                } else {
+                    returning = true; submission.send(command)
+                }
+            }
+        } else if (command is PlannerCommand.PlaceTask && plan.tray.firstOrNull { it.id==command.id }?.scheduleDefaults != neutralDefaults) {
             pendingStart=command.startMillis; pendingDuration=command.durationMillis; pendingRevision=command.expectedRevision; pendingId=command.id
         } else submission.send(command)
     }
@@ -238,6 +271,7 @@ private fun DayHeader(
     val fullDate = remember(fullPattern, locale) { DateTimeFormatter.ofPattern(fullPattern, locale) }
     val pickDate = stringResource(R.string.today_choose_date, date.format(fullDate))
     var options by remember { mutableStateOf(false) }
+    val energy = LocalWorkflowNavigation.current.energy
     RootToolbar(Destination.TODAY, onSettings, leading = {
         Box {
             val label = if (events) stringResource(R.string.today_events) else stringResource(R.string.today_time)
@@ -259,6 +293,8 @@ private fun DayHeader(
                         onClick = { setEvents(mode); options = false })
                 }
                 HorizontalDivider()
+                if (energy != null) DropdownMenuItem(text = { Text(uiText("Energy record", "精力记录")) },
+                    leadingIcon = { Icon(painterResource(R.drawable.ic_symbol_bolt), null) }, onClick = { options = false; energy(date) })
                 DropdownMenuItem(text = { Text(stringResource(R.string.today_go_today)) }, leadingIcon = { Icon(painterResource(R.drawable.ic_today), null) },
                     onClick = { options = false; onToday() })
             }

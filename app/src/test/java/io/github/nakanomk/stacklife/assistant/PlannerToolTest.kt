@@ -60,6 +60,57 @@ class PlannerToolTest {
         denied { tools.proposal(cmd("""{"kind":"graph_remove","graphId":"a"}""")) }
     }
 
+    @Test fun stepListsRequireDisclosureOfThatLiveObjectAndExplicitNewRows() = runBlocking {
+        val a = QueueTask("a", "First", "", 10, steps = listOf(TaskStep("a-step", "private step", true)))
+        val b = QueueTask("b", "Second", "", 20, steps = listOf(TaskStep("b-step", "other step")))
+        val api = Reads(PlannerQuery.Queue to QueueView(listOf(a, b)))
+        val hidden = PlannerTools(api, AssistantPage.Queue, Disclosure.All.copy(steps = false))
+        assertFalse("private step" in hidden.query(current).toString())
+        fun edit(rows: String) = cmd("""{"kind":"task_edit","taskId":"a","steps":$rows}""")
+        fun row(id: String) = """{"id":"$id","title":"Updated","checked":false}"""
+        denied { hidden.proposal(edit("[]")) }
+        val scoped = PlannerTools(api, AssistantPage.Queue, Disclosure.All)
+        val first = scoped.query(obj("""{"kind":"current","limit":1}""")).jsonObject
+        assertTrue("private step" in first.toString()); assertFalse("other step" in first.toString())
+        scoped.query(obj("""{"kind":"current","offset":1}"""))
+        denied { scoped.proposal(edit("[${row("b-step")}]")) }
+        val added = (scoped.proposal(edit("[${row("new:one")},${row("a-step")}]")) as ToolPlan.Commands).plan
+        val result = (added.commands.single() as PlannerCommand.TaskEdit).steps!!
+        assertEquals(TaskStep("a-step", "Updated"), result[1])
+        assertEquals("Updated", result[0].title); java.util.UUID.fromString(result[0].id)
+        assertEquals(added.commands, scoped.recheck(added).commands)
+        assertCommands(listOf(PlannerCommand.TaskEdit("a", steps = emptyList())), scoped.proposal(edit("[]")))
+        assertCommands(listOf(PlannerCommand.TaskEdit("a", minutes = 12)), hidden.proposal(cmd("""{"kind":"task_edit","taskId":"a","minutes":12}""")))
+    }
+
+    @Test fun energyQueryRequiresTheExactDatePairAndZoneAndReturnsOnlyAggregates() = runBlocking {
+        val grant = EnergyDisclosureRange(day.date.minusDays(1).toEpochDay(), day.date.toEpochDay(), zone.id)
+        val query = PlannerQuery.EnergyHistory(grant.from, grant.through, zone)
+        val secret = EnergyItem(EnergySubject.Task("private-id"), "private title", 60.0, EffortLevel.HEAVY)
+        val view = EnergyDayView(6, grant.fromEpochDay, EnergySettings(true), 6.0, 3.0, 0, 1.0, DailyEnergyReview(4),
+            EnergyCapacity(8, 3.5, 3.0, 4.0), listOf(secret), listOf(secret))
+        val api = Reads(query to EnergyHistoryView(6, listOf(view, view.copy(day = grant.throughEpochDay))))
+        fun args(from: LocalDate = grant.from, through: LocalDate = grant.through, z: String = zone.id) =
+            obj("""{"kind":"energy_summary","fromDate":"$from","throughDate":"$through","zone":"$z","limit":1}""")
+        val tools = PlannerTools(api, AssistantPage.Settings, Disclosure(energy = grant))
+        val any = PlannerTools(api, day, Disclosure.All)
+        denied { PlannerTools(api, day, Disclosure.All.copy(energy = null)).query(args()) }
+        denied { any.query(args(through = grant.from.plusDays(28))) }
+        denied { any.query(args(through = grant.from.minusDays(1))) }
+        denied { any.query(args(z = "+08:00")) }
+        denied { tools.query(args(from = grant.from.minusDays(1))) }
+        denied { tools.query(args(through = grant.from)) }
+        denied { tools.query(args(z = "Asia/Taipei")) }
+        val out = tools.query(args()).jsonObject
+        assertEquals(out, any.query(args()))
+        assertEquals(1, out.getValue("nextOffset").jsonPrimitive.int)
+        assertEquals(obj("""{"date":"${grant.from}","plannedLoad":6.0,"recordedLoad":3.0,"coverage":1.0,"rating":4,"reference":3.5,"samples":8}"""),
+            out.getValue("rows").jsonArray.single())
+        denied { EnergyDisclosureRange(0, 28, zone.id) }
+        denied { EnergyDisclosureRange(0, 1, "+08:00") }
+        denied { tools.proposal(cmd("""{"kind":"set_daily_energy","rating":1}""")) }
+    }
+
     @Test fun countdownScopesGrantOnlyReturnedCardsAndNeverTheirPrivateBackgroundFiles() = runBlocking {
         val photo = "dd957e19-e907-4e7c-a513-707fb834162b"
         val card = Countdown("c", "Trip", day.date.toEpochDay(), CountdownMode.COUNT_DOWN, true, 0, photo)
@@ -98,8 +149,9 @@ class PlannerToolTest {
 
     @Test fun frameListAndHistoryDoNotExposeCurrentTasksOutsideFrame() = runBlocking {
         val frame = FrameView("f", "private-reason", 0, FrameSource.PUSH, listOf(
-            FrameEntry("active", 0, "A", "private-notes", 15, null, QueueTask("active", "Edited A", "private-live", 20)),
-            FrameEntry("departed", 1, "B", "private-notes", 30, null, null)))
+            FrameEntry("active", 0, "A", "private-notes", 15, null, QueueTask("active", "Edited A", "private-live", 20,
+                steps = listOf(TaskStep("live", "live progress", true))), steps = listOf(TaskStep("saved", "old progress"))),
+            FrameEntry("departed", 1, "B", "private-notes", 30, null, null, steps = listOf(TaskStep("then", "archived progress")))))
         val index = FrameIndex(listOf(FrameSummary("f", frame.reason, 0, frame.source, 2, 1)))
         val source = Reads(PlannerQuery.Frames to index, PlannerQuery.Frame("f") to FrameDetailResult(frame))
         val list = PlannerTools(source, AssistantPage.Frames, Disclosure())
@@ -109,6 +161,12 @@ class PlannerToolTest {
         val visible = detail.query(current).toString()
         assertTrue("private-reason" in visible && "Edited A" in visible)
         assertFalse("departed" in visible || "private-notes" in visible || "private-live" in visible)
+        assertFalse("progress" in visible)
+        val steps = PlannerTools(source, AssistantPage.Frame("f"), Disclosure(steps = true))
+        val snapshot = steps.query(current).toString()
+        assertTrue("archived progress" in snapshot && "live progress" in snapshot)
+        assertFalse("old progress" in snapshot || "departed" in snapshot)
+        denied { steps.proposal(cmd("""{"kind":"task_edit","taskId":"departed","steps":[]}""")) }
         detail.proposal(remove("active")); denied { detail.proposal(remove("departed")) }
     }
 
@@ -212,7 +270,7 @@ class PlannerToolTest {
     }
 
     @Test fun selectedGraphContainsItsGoalButNotOtherGraphs() = runBlocking {
-        val n = GraphNode("n", "selected", "private-note", 25, 0, 0f, 0f)
+        val n = GraphNode("n", "selected", "private-note", 25, 0, 0f, 0f, steps = listOf(TaskStep("s", "template step")))
         val graph = GraphDetail(1, GraphSummary("g", "Graph"), listOf(n), emptyList())
         val tools = PlannerTools(Reads(PlannerQuery.Graph("g") to graph, PlannerQuery.Goal("g", "n") to GoalOrder(1, listOf(n))),
             AssistantPage.Graph("g", "n"), Disclosure())
@@ -223,6 +281,12 @@ class PlannerToolTest {
         assertEquals("n", goal.getValue("rows").jsonArray.single().jsonObject.getValue("nodeId").jsonPrimitive.content)
         denied { tools.query(obj("""{"kind":"graph","graphId":"elsewhere"}""")) }
         denied { tools.query(obj("""{"kind":"graphs"}""")) }
+        assertFalse("template step" in goal.toString())
+        val writable = PlannerTools(Reads(PlannerQuery.Graph("g") to graph), AssistantPage.Graph("g", "n"), Disclosure(steps = true))
+        val replace = cmd("""{"kind":"graph_patch","graphId":"g","edits":[{"kind":"edit_node","nodeId":"n","steps":[]}]}""")
+        denied { writable.proposal(replace) }
+        assertTrue("template step" in writable.query(current).toString())
+        assertCommands(listOf(PlannerCommand.GraphPatch("g", listOf(GraphEdit.EditNode("n", steps = emptyList())))), writable.proposal(replace))
     }
 
     @Test fun weekCannotReadAnotherWeekWithoutAnAreaGrant() = runBlocking {

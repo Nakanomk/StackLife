@@ -53,6 +53,11 @@ internal fun SettingsScreen(settings: PolicyView, actions: WorkspaceViewModel, o
             LazyColumn(contentPadding = dockListPadding(top, bottom), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 item { SettingsGroup(stringResource(R.string.agenda_daily_routine)) {
                     RoutineScheduleRows(actions, onSchedule)
+                    io.github.nakanomk.stacklife.LocalWorkflowNavigation.current.energy?.let { open ->
+                        PreferenceRow(io.github.nakanomk.stacklife.i18n.uiText("Energy management", "精力管理"),
+                            modifier = Modifier.routeOrigin("energy").testTag("settings-energy"), leadingIcon = R.drawable.ic_symbol_bolt) { open(LocalDate.now()) }
+                        HorizontalDivider(Modifier.padding(start = 32.dp))
+                    }
                     ReminderPreference()
                     ReminderRulesEditor(actions, ReminderSubject.CourseDefault)
                 } }
@@ -65,6 +70,8 @@ internal fun SettingsScreen(settings: PolicyView, actions: WorkspaceViewModel, o
                     HorizontalDivider(Modifier.padding(start = 32.dp))
                     PreferenceRow(stringResource(R.string.ui_material_motion), modifier = Modifier.routeOrigin("appearance:${AppearanceGroup.MATERIAL.key}"),
                         leadingIcon = R.drawable.ic_blur_on) { onAppearance(AppearanceGroup.MATERIAL) }
+                    HorizontalDivider(Modifier.padding(start = 32.dp))
+                    io.github.nakanomk.stacklife.appearance.WindowDisplayModePreference()
                     HorizontalDivider(Modifier.padding(start = 32.dp))
                     PreferenceRow(stringResource(R.string.wallpaper_title), modifier = Modifier.routeOrigin(WallpaperSettingsOrigin)
                         .testTag("settings-wallpaper"), leadingIcon = R.drawable.ic_wallpaper, onClick = onWallpaper)

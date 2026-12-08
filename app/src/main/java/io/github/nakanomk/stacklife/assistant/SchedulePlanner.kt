@@ -99,7 +99,10 @@ internal class SchedulePlanner private constructor(private val counts: TreeMap<L
 }
 
 internal class PlanningFacts private constructor(val window: PlanningWindow, val revision: Long, val tray: List<QueueTask>,
-    private val owners: Map<String, Owner>, private val original: Map<OccurrenceKey, ExactInterval>, private val occupied: SchedulePlanner) {
+    val pending: List<PendingOccurrence>, private val owners: Map<String, Owner>, private val original: Map<OccurrenceKey, ExactInterval>,
+    private val occupied: SchedulePlanner) {
+    // Per context, not per turn: a token obtained from a different day/page is insufficient.
+    val disclosedPending = mutableMapOf<OccurrenceKey, PendingOccurrence>()
     val id: String = UUID.randomUUID().toString()
     val busy = occupied.busy()
     private val queuedTray = tray.mapTo(HashSet()) { it.id }
@@ -108,6 +111,7 @@ internal class PlanningFacts private constructor(val window: PlanningWindow, val
     fun releaseOriginal(roots: Set<String>, calendar: SchedulePlanner) {
         for ((key, interval) in original) if (key is OccurrenceKey.Schedule && key.scheduleId in roots) calendar.change(interval, -1)
     }
+    fun releaseOccurrence(key: OccurrenceKey, calendar: SchedulePlanner) { original[key]?.let { calendar.change(it, -1) } }
     fun clip(interval: ExactInterval): ExactInterval? {
         val start = maxOf(interval.startMillis, window.start); val end = minOf(interval.endMillis, window.end)
         return if (start < end) ExactInterval(start, end) else null
@@ -131,7 +135,7 @@ internal class PlanningFacts private constructor(val window: PlanningWindow, val
                 date = date.plusDays(1)
             }
             val snapshot = requireNotNull(first)
-            return PlanningFacts(window, snapshot.revision, snapshot.tray, owners, events, SchedulePlanner.from(events.values))
+            return PlanningFacts(window, snapshot.revision, snapshot.tray, snapshot.pendingOccurrences, owners, events, SchedulePlanner.from(events.values))
         }
     }
 }

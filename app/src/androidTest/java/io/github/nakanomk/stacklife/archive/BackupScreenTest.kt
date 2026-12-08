@@ -45,18 +45,25 @@ class BackupScreenTest {
                     }
                 }
                 ui.setContent { CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) { BackupScreen(targetStore.archive) {} } }
-                fun action(label: String) {
-                    val row = hasText(label) and hasClickAction()
-                    ui.onNodeWithTag("backup-page").performScrollToNode(row); ui.onNode(row).performScrollTo().performClick()
+                fun row(label: String): SemanticsNodeInteraction {
+                    val match = hasText(label) and hasClickAction()
+                    ui.onNodeWithTag("backup-page").performScrollToNode(match)
+                    return ui.onNode(match).performScrollTo()
                 }
                 fun dialog(label: String): SemanticsNodeInteraction {
                     val match = hasText(label) and hasAnyAncestor(isDialog())
                     ui.waitUntil(8_000) { ui.onAllNodes(match).fetchSemanticsNodes().isNotEmpty() }; return ui.onNode(match)
                 }
-                action(uiText("Export selected…", "导出所选分类…"))
+                val all = uiText("All categories", "全部分类")
+                row(all).assertIsOn()
+                for (part in BackupPart.entries) row(part.label()).assertIsOn()
+                row(BackupPart.ENERGY.label()).performClick().assertIsOff()
+                row(all).assertIsOff().performClick()
+                row(BackupPart.ENERGY.label()).assertIsOn()
+                row(uiText("Export selected…", "导出所选分类…")).performClick()
                 dialog(uiText("Save a readable backup?", "保存可读取的备份？")); assertTrue(launches.isEmpty())
                 dialog(target.target.getString(io.github.nakanomk.stacklife.R.string.ui_cancel)).performClick()
-                action(uiText("Open backup…", "打开备份文件…"))
+                row(uiText("Open backup…", "打开备份文件…")).performClick()
                 dialog(BackupPart.STACK.label()).performClick(); dialog(uiText("Review changes", "核对差异")).performClick()
                 dialog(uiText("Replace selected categories?", "替换所选分类？"))
                 assertEquals(listOf("target"), runBlocking { targetStore.workspace().queue.map { it.title } })

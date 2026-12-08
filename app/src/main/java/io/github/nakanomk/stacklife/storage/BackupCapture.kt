@@ -18,16 +18,16 @@ internal fun PlannerDatabase.capture(parts:Set<BackupPart>, append:(BackupRecord
     val dao=backupTablesDao()
     val workspaceOwners=Owner.entries.filter { it.authority() in parts }
     if(workspaceOwners.isNotEmpty()) for(t in dao.tasks(workspaceOwners))
-        append(BTask(t.id,t.title,t.notes,t.minutes,t.owner,t.frameId,t.queuePosition,t.completedFromFrame,t.completedFromPosition,t.icon,t.scheduleDefaultsJson.taskDefaults()))
+        append(BTask(t.id,t.title,t.notes,t.minutes,t.owner,t.frameId,t.queuePosition,t.completedFromFrame,t.completedFromPosition,t.icon,t.scheduleDefaultsJson.taskDefaults(),t.stepsJson.taskSteps()))
     if(BackupPart.STACK in parts) {
         dao.frames().forEachIndexed { order,f -> append(BFrame(f.id,f.reason,f.savedAtMillis,f.source,order)) }
-        for(i in dao.items()) append(BItem(i.frameId,i.originalPosition,i.taskId,i.title,i.notes,i.minutes,i.savedSchedule(),i.referenceOnly,i.occurrenceDay,i.ownedTaskId,i.icon,i.scheduleDefaultsJson.taskDefaults()))
+        for(i in dao.items()) append(BItem(i.frameId,i.originalPosition,i.taskId,i.title,i.notes,i.minutes,i.savedSchedule(),i.referenceOnly,i.occurrenceDay,i.ownedTaskId,i.icon,i.scheduleDefaultsJson.taskDefaults(),i.stepsJson.taskSteps(),i.pendingOccurrence))
     }
     val owners by lazy(LazyThreadSafetyMode.NONE) { dao.owners().associate { it.id to it.owner } }
     val agenda by lazy(LazyThreadSafetyMode.NONE) { buildList<BackupRecord> {
         for(s in dao.schedules()) add(BSchedule(s.id,s.taskId,s.startMillis?.let { ExactInterval(it,requireNotNull(s.endMillis)) },s.enabled,s.role,s.taskId?.let(owners::getValue)))
         for(s in dao.segments()) add(BSegment(s.scheduleId,s.segment))
-        for(e in dao.exceptions()) add(BException(e.scheduleId,e.originalDay,e.actual()))
+        for(e in dao.exceptions()) add(BException(e.scheduleId,e.originalDay,e.actual(),e.previous()))
     } }
     if(BackupPart.TODAY in parts) {
         agenda.forEach(append)
@@ -55,7 +55,7 @@ internal fun PlannerDatabase.capture(parts:Set<BackupPart>, append:(BackupRecord
             val sourceId=when(link) { is GraphLink.Task -> link.taskId; is GraphLink.Occurrence -> link.scheduleId; null -> null }
             val available=when(link) {
                 is GraphLink.Task -> owners[link.taskId]?.let { it!=Owner.REMOVED }==true
-                is GraphLink.Occurrence -> dates.interval(link,owners[sourceId])!=null
+                is GraphLink.Occurrence -> dates.available(link,owners[sourceId])
                 null -> false
             }
             append(BNode(n.graphId,node,n.linkedTaskId,available,owners[sourceId]))
@@ -65,6 +65,18 @@ internal fun PlannerDatabase.capture(parts:Set<BackupPart>, append:(BackupRecord
     if(BackupPart.COURSES in parts) {
         for(t in courseDao().terms()) append(BTerm(t.termId,t.source,t.monday,t.weeks,t.initial,t.switchDay))
         for(c in dao.meetings()) append(BClass(c.termId,c.source,c.meeting))
+    }
+    if(workspaceOwners.isNotEmpty() || BackupPart.COURSES in parts) for(row in energyDao().efforts()) {
+        val subject = Json.decodeFromString<EnergySubject>(row.subject)
+        val record = BEffort(subject,row.level,row.updatedRevision,subject.taskIdentity()?.let(owners::get),row.labelKey)
+        if(record.part() in parts) append(record)
+    }
+    if(BackupPart.ENERGY in parts) {
+        val energy = energyDao()
+        append(BEnergySettings(energy.settings()?.view() ?: EnergySettings()))
+        for(row in energy.days(Long.MIN_VALUE,Long.MAX_VALUE)) append(BEnergyDay(row.day,row.zoneId,row.review(),row.updatedAtMillis))
+        historyPages(energy::observations) { row -> append(BEnergyObservation(Json.decodeFromString(row.subject),row.completedAtMillis,row.cancelledAtMillis,
+            row.feedback(),row.plannedMillis,row.plannedEffort,row.seriesKey,row.familyKey,row.effortLabelKey)) }
     }
     if(BackupPart.COUNTDOWNS in parts) for(c in countdownDao().list()) append(BCountdown(c))
     if(BackupPart.HISTORY in parts) {

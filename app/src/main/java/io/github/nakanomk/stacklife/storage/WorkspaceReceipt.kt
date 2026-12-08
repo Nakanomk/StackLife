@@ -53,7 +53,8 @@ internal class WorkspaceReceipt private constructor(val id: String, val deadline
     private data class OwnerImage(val owner: Owner, val frame: String?, val completedFrame: String?, val completedPosition: Int?) {
         constructor(t: TaskRow) : this(t.owner, t.frameId, t.completedFromFrame, t.completedFromPosition)
     }
-    private class Image(val queue: List<String>, val tasks: Map<String, OwnerImage>, val frames: Map<String, Frame?>, val schedules: Map<String, Schedule>)
+    private class Image(val queue: List<String>, val tasks: Map<String, OwnerImage>, val frames: Map<String, Frame?>, val schedules: Map<String, Schedule>,
+        val observations: Map<String,EnergyObservationRow?>, val efforts: Map<String,EnergyEffortRow?>, val onceMarks: Map<String,Boolean>)
 
     /** Caller holds the same Room transaction as both images and all updates. Returns a concrete schedule warning. */
     fun reverse(db: PlannerDatabase, keepOnly: Boolean, kept: Boolean, revision: Long): Boolean {
@@ -67,6 +68,10 @@ internal class WorkspaceReceipt private constructor(val id: String, val deadline
         val changed = before.tasks.keys
         val currentTasks = rows(dao, changed)
         if (currentTasks.size != after.tasks.size || currentTasks.any { (id, row) -> OwnerImage(row) != after.tasks[id] }) conflict()
+        val energy = db.energyDao()
+        if (after.observations.any { (key,row) -> energy.observation(key) != row } ||
+            after.efforts.any { (key,row) -> energy.effort(key) != row } ||
+            after.onceMarks.any { (key,done) -> agenda.completed(key) != done }) conflict()
         for ((id, originalAfter) in after.frames) {
             val expected = if (kept && emptied == id) before.frames[id] else originalAfter
             val row = dao.frame(id)
@@ -93,6 +98,9 @@ internal class WorkspaceReceipt private constructor(val id: String, val deadline
         for ((id, frame) in before.frames) if (frame == null) {
             dao.deleteFrameItems(id); if (dao.deleteEmptyFrame(id) != 1) conflict()
         }
+        for ((key,row) in before.observations) if (row == null) energy.removeObservation(key) else energy.put(row)
+        for ((key,row) in before.efforts) if (row == null) energy.removeEffort(key) else energy.put(row)
+        for ((key,done) in before.onceMarks) if (done) agenda.complete(CompletionRow(key)) else agenda.reopen(key)
         for (s in before.schedules.values) s.insert(agenda, revision)
         return before.schedules.values.any { it.overlaps(db) }
     }
@@ -102,7 +110,7 @@ internal class WorkspaceReceipt private constructor(val id: String, val deadline
         private fun rows(dao: PlannerDao, ids: Set<String>) = buildMap {
             for (batch in ids.chunked(900)) for (row in dao.tasks(batch)) put(row.id, row)
         }
-        fun capture(db: PlannerDatabase, id: String, deadline: Long, effect: WorkspaceEffect, apply: () -> Unit): WorkspaceReceipt {
+        fun capture(db: PlannerDatabase, id: String, deadline: Long, effect: WorkspaceEffect, energy: EnergyWrites, apply: () -> Unit): WorkspaceReceipt {
             val tasks = linkedSetOf<String>(); val frames = linkedSetOf<String>()
             when (effect) {
                 is WorkspaceEffect.Pushed -> { tasks.addAll(effect.taskIds); frames.add(effect.frameId) }
@@ -113,6 +121,9 @@ internal class WorkspaceReceipt private constructor(val id: String, val deadline
                 is WorkspaceEffect.DeletedHistory -> frames.addAll(effect.frameIds)
             }
             val dao = db.plannerDao(); val agenda = db.scheduleDao()
+            val markKeys = if (effect is WorkspaceEffect.FinishedQueueTasks) tasks.chunked(900).flatMap { ids ->
+                agenda.headers(ids).mapNotNull { h -> h.root.startMillis?.let { OccurrenceKey.Schedule(h.root.id).storageKey() } }
+            } else emptyList()
             fun image(withSchedule: Boolean) = Image(if (tasks.isEmpty()) emptyList() else dao.queueIds(),
                 rows(dao, tasks).mapValues { OwnerImage(it.value) }, frames.associateWith { key -> dao.frame(key)?.let {
                     Frame(it, requireNotNull(dao.savedRowId(key)), dao.savedItems(key), dao.restorableIds(key)) } },
@@ -123,7 +134,8 @@ internal class WorkspaceReceipt private constructor(val id: String, val deadline
                             put(root.id,Schedule(root,segments[root.id].orEmpty(),agenda.exceptions(root.id),agenda.scheduleSettings(root.id),agenda.scheduleRules(root.id)))
                         }
                     }
-                } else emptyMap())
+                } else emptyMap(), energy.observedKeys.associateWith(db.energyDao()::observation), energy.effortKeys.associateWith(db.energyDao()::effort),
+                markKeys.associateWith { agenda.completed(it) })
             val before = image(true); apply(); return WorkspaceReceipt(id, deadline, effect, before, image(false))
         }
         private fun conflict(): Nothing = throw InvalidCommand(uiText("The affected tasks, queue order or frame changed. Nothing was undone.", "相关任务、队列顺序或栈帧已改变，未撤回任何更改。"))

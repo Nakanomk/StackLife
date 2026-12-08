@@ -2,6 +2,7 @@ package io.github.nakanomk.stacklife.notes
 
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -86,7 +87,7 @@ internal fun NoteField(link: NoteLink, enabled: Boolean, tag: String, full: Bool
         Text(stringResource(if (text != null && text.isBlank()) R.string.note_add else R.string.note_edit))
     }
     if (!text.isNullOrBlank()) {
-        if (full) PlannerMarkdown(text, Modifier.fillMaxWidth())
+        if (full) PlannerMarkdown(text, Modifier.fillMaxWidth().padding(vertical = 12.dp))
         else CardSummary(remember(text) { markdownSummary(text) })
     }
 }

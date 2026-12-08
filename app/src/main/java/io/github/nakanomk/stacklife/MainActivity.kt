@@ -72,6 +72,11 @@ import kotlinx.serialization.Serializable
 
 class MainActivity : LocalizedActivity() {
     private var reminder by mutableStateOf<ReminderTarget?>(null)
+    private var widgetToday by mutableStateOf(false)
+    private fun readTarget(intent: Intent) {
+        reminder = intent.reminderTarget()
+        widgetToday = intent.action == Intent.ACTION_VIEW && intent.dataString == "stacklife://today"
+    }
     private val appUpdates: AppUpdates? by lazy(LazyThreadSafetyMode.NONE) {
         if (packageName == RELEASE_PACKAGE) (application as StackLifeApplication).updates else null
     }
@@ -82,19 +87,21 @@ class MainActivity : LocalizedActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        reminder = intent.reminderTarget()
+        readTarget(intent)
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         AppDiagnostics.bind(this)
         val planner = (application as StackLifeApplication).planner
-        reminder = intent.reminderTarget()
+        readTarget(intent)
         setContent {
             val delivered = reminder
+            val openToday = widgetToday
             StackLifeApp(viewModel { WorkspaceViewModel(planner) }, firstRunGuide = true, updates = appUpdates,
-                backup = (application as StackLifeApplication).backup, reminder = delivered, onReminderHandled = {
-                    if (reminder === delivered) {
+                backup = (application as StackLifeApplication).backup, reminder = delivered, widgetToday = openToday, onReminderHandled = {
+                    if (reminder === delivered && widgetToday == openToday) {
+                        widgetToday = false
                         reminder = null
                         setIntent(Intent(intent).setData(null))
                     }
@@ -112,9 +119,10 @@ class MainActivity : LocalizedActivity() {
 @Serializable private data class FrameDetail(val id: String, val generated: Boolean = false) : NavKey
 @Serializable private data class Feature(val destination: Destination) : NavKey
 @Serializable private data object Guidance : NavKey
-@Serializable private data object Preferences : NavKey
-@Serializable private data object HelpAbout : NavKey
-@Serializable private data object Updates : NavKey
+@Serializable private data object Preferences : PageSwipeBackRoute
+@Serializable private data class EnergyHistory(val dateEpochDay: Long) : PageSwipeBackRoute
+@Serializable private data object HelpAbout : PageSwipeBackRoute
+@Serializable private data object Updates : PageSwipeBackRoute
 @Serializable private data object Backups : NavKey
 @Serializable private data class EditAppearance(val group: String, val startAtWallpaper: Boolean = false) : NavKey
 @Serializable private data object ModelConnection : NavKey
@@ -140,6 +148,7 @@ private fun NavKey.motionKey(): String = when (this) {
     is Feature -> "feature:${destination.key}"
     Guidance -> "guidance"
     Preferences -> "settings"
+    is EnergyHistory -> "energy"
     HelpAbout -> "about"
     Updates -> "updates"
     Backups -> "backup"
@@ -160,7 +169,7 @@ internal fun SourcePanel(model: WorkspaceViewModel, link: GraphLink, content: @C
 internal fun StackLifeApp(model: WorkspaceViewModel, assistantModel: AssistantModel? = null,
     initialDetail: DetailTarget? = null, onDetailBack: () -> Unit = {}, reminder: ReminderTarget? = null,
     firstRunGuide: Boolean = false, updates: AppUpdates? = null, assistantPreference: AssistantPreference? = null,
-    backup: FullBackup? = null, onReminderHandled: () -> Unit = {}) {
+    backup: FullBackup? = null, widgetToday: Boolean = false, onReminderHandled: () -> Unit = {}) {
     val app = LocalContext.current.applicationContext as StackLifeApplication
     val assistant = assistantModel ?: viewModel { AssistantModel(model.planner, app.connections, app.chat, app.history, app.attachments, app.backgrounds::collect, app.assistantSessions) }
     val assistantSettings = assistantPreference ?: app.assistantPreference
@@ -195,7 +204,7 @@ internal fun StackLifeApp(model: WorkspaceViewModel, assistantModel: AssistantMo
                         key(restored?.revision) {
                             PlannerNavigation(model, assistant, assistantSettings, preferences,
                                 initialDetail.takeIf { restored == null || restored.revision == entryRevision }, onDetailBack,
-                                reminder, onReminderHandled, messages, firstRunGuide, updates, backup)
+                                reminder, onReminderHandled, messages, firstRunGuide, updates, backup, widgetToday)
                         }
                     }
                     SnackbarHost(messages, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().imePadding().padding(12.dp))
@@ -208,7 +217,7 @@ internal fun StackLifeApp(model: WorkspaceViewModel, assistantModel: AssistantMo
 @Composable
 private fun PlannerNavigation(model: WorkspaceViewModel, assistant: AssistantModel, assistantSettings: AssistantPreference, preferences: PolicyView,
     initialDetail: DetailTarget?, onDetailBack: () -> Unit, reminder: ReminderTarget?, onReminderHandled: () -> Unit, messages: SnackbarHostState,
-    firstRunGuide: Boolean, updates: AppUpdates?, backup: FullBackup?) {
+    firstRunGuide: Boolean, updates: AppUpdates?, backup: FullBackup?, widgetToday: Boolean) {
     val start: NavKey = when (initialDetail?.kind) {
         "task" -> TaskDetail(initialDetail.id)
         "frame" -> FrameDetail(initialDetail.id)
@@ -248,11 +257,20 @@ private fun PlannerNavigation(model: WorkspaceViewModel, assistant: AssistantMod
         Destination.COURSES -> courseScope
         Destination.COUNTDOWN -> AssistantPage.Countdowns
     }
-    var offerGuide by rememberSaveable { mutableStateOf(firstRunGuide && initialDetail == null && reminder == null && preferences.onboardingVersion == 0) }
+    var offerGuide by rememberSaveable { mutableStateOf(firstRunGuide && initialDetail == null && reminder == null && !widgetToday && preferences.onboardingVersion == 0) }
     LaunchedEffect(offerGuide) { if (offerGuide) { offerGuide = false; if (stack.last() == Home) navigate(Guidance) } }
     var widgetCourseKey by rememberSaveable { mutableStateOf<String?>(null) }
     val notifications = rememberCoroutineScope()
-    LaunchedEffect(reminder) {
+    LaunchedEffect(reminder, widgetToday) {
+        if (widgetToday) {
+            while (stack.size > 1) origins.pop(stack.removeAt(stack.lastIndex).motionKey())
+            widgetCourseKey = null
+            returnToNow()
+            if (Destination.TODAY in preferences.appearance.visible) { destination = Destination.TODAY; occurrenceVisit++ }
+            else navigate(Feature(Destination.TODAY))
+            onReminderHandled()
+            return@LaunchedEffect
+        }
         val target = reminder ?: return@LaunchedEffect
         val zone = ZoneId.systemDefault()
         val state = model.read<OccurrenceView>(PlannerQuery.Occurrence(target.key,zone)).first()
@@ -287,6 +305,7 @@ private fun PlannerNavigation(model: WorkspaceViewModel, assistant: AssistantMod
     if (!assistantEnabled && historySource != null) SideEffect { historySource = null }
     val rootDraft = rememberSaveable { java.util.UUID.randomUUID().toString() }
     CompositionLocalProvider(LocalRootDraftId provides rootDraft, LocalRouteOrigins provides origins, LocalOpenNote provides { navigate(it) },
+        LocalWorkflowNavigation provides WorkflowNavigation(navigate, { navigate(FrameDetail(it)) }, { navigate(EnergyHistory(it.toEpochDay())) }),
         LocalNewCountdown provides { navigate(CountEdit(seed = it)) },
         LocalOpenChatHistory provides { if (assistantSettings.enabled) historySource = it.historyKey() }) {
     PlannerPopupHost(stack.last() != ModelConnection && stack.last() != ImportCourses && privateScreens.intValue == 0) {
@@ -383,14 +402,11 @@ private fun PlannerNavigation(model: WorkspaceViewModel, assistant: AssistantMod
                 entry<GraphEditor> { key -> GraphEditorRoute(model, key.id, back, openSource) { navigate(FrameDetail(it, generated = true)) } }
                 entry<SourceOccurrence> { key -> SourcePanel(model, key.link) { view ->
                     val source = view.source
-                    val occurrence = source?.occurrence
-                    if (occurrence == null) MissingDetail(stringResource(R.string.graph_linked_event), stringResource(R.string.graph_source_removed), back)
+                    if (source == null || source.occurrence == null && source.pending == null)
+                        MissingDetail(stringResource(R.string.graph_linked_event), stringResource(R.string.graph_source_removed), back)
                     else {
-                        val zone = ZoneId.systemDefault()
-                        val day = java.time.Instant.ofEpochMilli(occurrence.startMillis).atZone(zone).toLocalDate()
                         val revision = rememberSaveable { view.revision }
-                        val editor = remember(key.link, revision) { SlotEditorKey(key.link.scheduleId, source.title, day.toEpochDay(), zone.id,
-                            source.minutes, revision, key.link.key(), occurrence.role) }
+                        val editor = remember(key.link, revision) { source.editorFor(key.link, revision, local.date, local.zone) }
                         SlotEditor(editor, model, onBack = back, onSaved = { _, _ -> back() })
                     }
                 } }
@@ -406,8 +422,8 @@ private fun PlannerNavigation(model: WorkspaceViewModel, assistant: AssistantMod
                     val task = view.source
                     if (task == null || key.frameId != null && task.frameId != key.frameId) MissingDetail(stringResource(R.string.ui_edit_task),
                         stringResource(if (key.frameId == null) R.string.graph_source_removed else R.string.ui_task_not_in_frame), back)
-                    else TaskEditor(model, back, original = QueueTask(key.id, task.title, task.notes, task.minutes, task.schedule, task.icon, task.scheduleDefaults),
-                        frameId = key.frameId, expectedRevision = key.revision ?: rememberSaveable { view.revision })
+                    else TaskEditor(model, back, original = QueueTask(key.id, task.title, task.notes, task.minutes, task.schedule, task.icon, task.scheduleDefaults, task.steps),
+                        frameId = key.frameId, expectedRevision = key.revision ?: rememberSaveable { view.revision }, stepsEditable = task.owner != Owner.DONE)
                 } }
                 entry<FrameDetail> { key ->
                     DetailRoute("frame:${key.id}", animate && initialDetail == null && !key.generated) {
@@ -430,6 +446,8 @@ private fun PlannerNavigation(model: WorkspaceViewModel, assistant: AssistantMod
                             navigate(Feature(page))
                         }, onSchedule = navigate) }
                 }
+                entry<EnergyHistory> { key -> io.github.nakanomk.stacklife.energy.EnergyScreen(model, LocalDate.ofEpochDay(key.dateEpochDay),
+                    local.zone, back, if (assistantEnabled) assistant::openEnergyExplanation else null) }
                 entry<HelpAbout> { HelpAboutScreen(back) { navigate(Guidance) } }
                 if (updates != null) entry<Updates> { UpdateScreen(updates, back) }
                 if (backup != null) entry<Backups> { BackupScreen(backup, back) }

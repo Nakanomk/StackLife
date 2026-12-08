@@ -9,13 +9,13 @@ internal object AssistantApprovalPolicy {
     fun enhanced(commands: List<PlannerCommand>, changes: List<PlannerChange>, warnings: List<String>): Boolean {
         if (warnings.isNotEmpty() || commands.isEmpty() || changes.isEmpty()) return true
         if (commands.any { cmd -> when (cmd) {
-            is PlannerCommand.TaskAdd -> cmd.task.notes.isNotEmpty() || cmd.task.scheduleDefaults != neutralDefaults
+            is PlannerCommand.TaskAdd -> cmd.task.notes.isNotEmpty() || cmd.task.steps.isNotEmpty() || cmd.task.scheduleDefaults != neutralDefaults
             is PlannerCommand.PlaceTask -> cmd.defaultsOverride?.let { it != neutralDefaults } == true
             is PlannerCommand.SetSchedule -> !cmd.enabled || cmd.pattern !is SchedulePattern.Once
             else -> true
         } }) return true
         return changes.any { (_, before, after) -> when (after) {
-            is TaskSnapshot -> before != null || after.owner != Owner.QUEUE || after.notes.isNotEmpty() || after.scheduleDefaults != neutralDefaults
+            is TaskSnapshot -> before != null || after.owner != Owner.QUEUE || after.notes.isNotEmpty() || after.steps.isNotEmpty() || after.scheduleDefaults != neutralDefaults
             is QueueSnapshot -> before !is QueueSnapshot || after.items.size < before.items.size ||
                 before.items.indices.any { before.items[it] != after.items[it] }
             is ScheduleSnapshot -> before != null && before !is ScheduleSnapshot || after.overlaps.isNotEmpty() ||

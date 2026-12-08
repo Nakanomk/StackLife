@@ -59,7 +59,7 @@ class DailyAgendaUiTest {
         assertNull(task.schedule); assertTrue(day().occurrences.isEmpty()); assertEquals(0,task.minutes)
         assertEquals(TaskScheduleDefaults(rule,emptyList()),task.scheduleDefaults)
         await(hasTestTag("tray:${task.id}")).performClick(); await(hasTestTag("slot:length")).assertTextContains("单点事件")
-        await(hasText("保存时段") and hasClickAction() and isEnabled()).performScrollTo().performClick()
+        await(hasText("保存时段") and hasClickAction() and isEnabled()).assertIsDisplayed().performClick()
         ui.waitUntil(8_000) { day().occurrences.any { it.taskId==task.id } }
         val scheduled=day().occurrences.single(); assertEquals(OccurrenceKey.Schedule(task.id,query.date.toEpochDay()),scheduled.key)
         assertEquals(rule,scheduled.repeatRule); assertTrue(scheduled.point); assertTrue(day().tray.isEmpty())
@@ -83,7 +83,7 @@ class DailyAgendaUiTest {
             await(hasTestTag(tag)).performScrollTo().performClick()
             await(hasTestTag("slot:time")); ui.chooseClock("slot:time", hour, minute)
             ui.onNodeWithTag("slot:length").assertTextContains("单点事件")
-            await(hasText("保存时段") and hasClickAction() and isEnabled()).performScrollTo().performClick()
+            await(hasText("保存时段") and hasClickAction() and isEnabled()).assertIsDisplayed().performClick()
             await(hasTestTag(tag))
         }
         setRole("routine-wake", 6, 25); setRole("routine-sleep", 23, 0)
@@ -95,7 +95,8 @@ class DailyAgendaUiTest {
         assertTrue(routine.completed); assertEquals(query.date.atTime(6,25).atZone(query.zone).toInstant().toEpochMilli(), routine.startMillis)
         ui.onNodeWithContentDescription("后一天").performClick(); await(wake).assertIsOff()
         ui.onNode(hasContentDescription("设置") and hasClickAction()).performClick(); await(hasTestTag("routine-wake")).performClick()
-        await(hasText("停用整个系列") and hasClickAction()).performScrollTo().performClick()
+        await(hasContentDescription("更多操作")).performClick()
+        await(hasText("停用整个系列") and hasClickAction()).performClick()
         await(hasTestTag("routine-wake")); ui.runOnIdle { back.onBackPressed() }
         ui.waitUntil(8_000) { day().occurrences.mapNotNull { it.role } == listOf(RoutineKind.SLEEP) }
     }
@@ -110,7 +111,7 @@ class DailyAgendaUiTest {
         val known = runBlocking { store.state() }; val first = known.frames.single { it.reason == "已恢复甲" }
         await(hasTestTag("frame:${first.id}")).performScrollTo().performClick(); await(hasTestTag("delete-frame-history")).performClick()
         ui.onNodeWithText("取消").performClick(); assertEquals(known, runBlocking { store.state() })
-        ui.onNodeWithTag("delete-frame-history").performClick(); ui.onNodeWithTag("confirm-frame-deletion").performClick()
+        ui.onNodeWithTag("delete-frame-history").performClick(); ui.onNodeWithTag("confirm-stack-frame-delete").performClick()
         await(hasTestTag("clear-frame-history")).performScrollTo().performClick(); ui.onNodeWithTag("confirm-frame-deletion").performClick()
         ui.waitUntil(8_000) { runBlocking { store.state().frames.size } == 1 }
         val actual = runBlocking { store.state() }; assertEquals(known.frames.single { it.reason == "保留" }, actual.frames.single())

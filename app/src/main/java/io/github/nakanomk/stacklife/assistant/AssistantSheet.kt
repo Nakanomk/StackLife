@@ -1,7 +1,6 @@
 package io.github.nakanomk.stacklife.assistant
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.nakanomk.stacklife.ReadState
+import io.github.nakanomk.stacklife.i18n.uiText
 import io.github.nakanomk.stacklife.R
 import io.github.nakanomk.stacklife.appearance.CapsuleScene
 import io.github.nakanomk.stacklife.appearance.StackLifeSurface
@@ -78,22 +78,23 @@ private fun ScopedComposer(scope: String, page: AssistantPage?, privateScope: As
     val blocked by remember(model) { model.state.map { it.page != null || it.work == AssistantWork.COMMIT }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(initialValue = model.state.value.let { it.page != null || it.work == AssistantWork.COMMIT })
     val active = !blocked && !model.browsingHistory
-    val currentPage by rememberUpdatedState(page)
-    LaunchedEffect(draft, active) {
+    LaunchedEffect(draft, active, page) {
         if (active) snapshotFlow { draft.field.text.isNotEmpty() || draft.items.isNotEmpty() }.collect { hasContent ->
-            draft.origin = if (hasContent) draft.origin ?: currentPage else null
+            val previousPage = draft.origin ?: draft.composerPage
+            if (!hasContent && previousPage != null && previousPage != page) draft.grant = Disclosure.All
+            draft.origin = if (hasContent) draft.origin ?: page else null
+            draft.composerPage = page
         }
     }
     val openHistory = LocalOpenChatHistory.current
     MessageEditor(model, draft, draft.origin?.scopeName() ?: scope, { model.submitLocal(id, target) },
-        draft.origin?.takeIf { page != null && it != page && privateScope == null }?.let { stringResource(R.string.assistant_draft_scope, it.scopeName()) },
         active = active, keepField = true, openHistory = { openHistory(page ?: AssistantPage.Terms) })
 }
 
 // BiliPai AppCompactInputField.kt (5893c2c, GPL-3.0): separate text and action slots.
 // Keep the original single-line capsule's radius as the native multiline field grows.
 @Composable
-internal fun MessageEditor(model: AssistantModel, draft: ChatDraft, scope: String, onSend: () -> Unit, originHint: String? = null,
+internal fun MessageEditor(model: AssistantModel, draft: ChatDraft, scope: String, onSend: () -> Unit,
     active: Boolean = true, openHistory: (() -> Unit)? = null, tagPrefix: String = "assistant", historyOrigin: Modifier = Modifier,
     keepField: Boolean = false, recipient: ServiceProfile? = null, changeGrant: (Disclosure) -> Unit = { draft.grant = it }) {
     val colors = MaterialTheme.colorScheme
@@ -103,12 +104,14 @@ internal fun MessageEditor(model: AssistantModel, draft: ChatDraft, scope: Strin
     var editing by remember { mutableStateOf(false) }
     val grant = draft.grant
     val scopeHint = grantSummary(grant)
-    var choosing by remember { mutableStateOf(false) }
-    val showScope = active && draft.sendable
+    var choosing by remember(draft, active) { mutableStateOf(false) }
+    var energyDates by remember(draft, active) { mutableStateOf(false) }
+    val sendable = active && draft.sendable
+    val needRecipient = sendable || choosing
     val epoch by model.connections.changes.collectAsStateWithLifecycle()
-    val lookup by key(model.connections, recipient, epoch, showScope) {
+    val lookup by key(model.connections, recipient, epoch, needRecipient) {
         produceState<ReadState<ServiceProfile?>>(if (recipient == null) ReadState.Loading else ReadState.Loaded(recipient)) {
-            if (recipient == null && showScope) value = try { ReadState.Loaded(model.connections.profile()) }
+            if (recipient == null && needRecipient) value = try { ReadState.Loaded(model.connections.profile()) }
                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (_: IllegalStateException) { ReadState.ReadFailed }
         }
@@ -119,11 +122,14 @@ internal fun MessageEditor(model: AssistantModel, draft: ChatDraft, scope: Strin
         ReadState.ReadFailed -> stringResource(R.string.assistant_settings_unavailable)
     }
     val disclosure = stringResource(R.string.assistant_send_scope, scopeHint, destination)
-    val canSend = showScope && lookup is ReadState.Loaded
+    val canSend = sendable && lookup is ReadState.Loaded
     if (choosing && active) PlannerAlertDialog(onDismissRequest = { choosing = false },
         title = { Text(stringResource(R.string.assistant_edit_scope)) },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text(destination); ScopeChoices(grant, changeGrant)
+            Text(destination)
+            Text(stringResource(R.string.assistant_draft_scope, scope))
+            ScopeChoices(grant, changeGrant)
+            EnergyScopeChoice(draft, grant, (lookup as? ReadState.Loaded)?.value, epoch, changeGrant, startWithDates = energyDates)
         } }, confirmButton = { TextButton(onClick = { choosing = false }) { Text(stringResource(R.string.ui_ok)) } })
     DisposableEffect(draft, focus, keyboard) {
         onDispose {
@@ -150,14 +156,8 @@ internal fun MessageEditor(model: AssistantModel, draft: ChatDraft, scope: Strin
     }
     val lineHeight = with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() }
     val singleLine = maxOf(48.dp, lineHeight + 16.dp)
-    Column(if (active) Modifier else Modifier.clearAndSetSemantics {}) {
-        if (showScope) Text(disclosure, Modifier.fillMaxWidth().testTag("$tagPrefix-disclosure")
-            .clickable(onClickLabel = stringResource(R.string.assistant_edit_scope)) { choosing = true },
-            style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-        Column(if (active) Modifier.testTag("$tagPrefix-composer") else Modifier) {
+    Column(if (active) Modifier.testTag("$tagPrefix-composer") else Modifier.clearAndSetSemantics {}) {
         if (active) DraftAttachmentStrip(model.attachments, draft)
-        if (originHint != null) Text(originHint, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
         StackLifeSurface(CapsuleScene.ASSISTANT, Modifier.fillMaxWidth(), colors.surfaceContainerHigh,
             shape = RoundedCornerShape(singleLine / 2), solidBorder = solidBorder) {
             Row(Modifier.fillMaxWidth().heightIn(min = singleLine), verticalAlignment = Alignment.CenterVertically) {
@@ -175,13 +175,12 @@ internal fun MessageEditor(model: AssistantModel, draft: ChatDraft, scope: Strin
                     val label = if (active) Modifier.testTag("$tagPrefix-input").semantics { contentDescription = fieldDescription } else Modifier
                     MarkdownComposer(draft.field, field.then(label).onFocusChanged { editing = it.isFocused }, submit, placeholder, enabled = active)
                 } else Box(field) { placeholder() }
-                AttachmentMenu(model.connections, draft, active, tagPrefix, button)
+                AttachmentMenu(model.connections, draft, active, tagPrefix, button, changeGrant) { dates -> energyDates = dates; choosing = true }
                 IconButton(onClick = submit, enabled = canSend, modifier = button.testTag("$tagPrefix-send"),
                     colors = IconButtonDefaults.iconButtonColors(contentColor = colors.primary)) {
                     Icon(painterResource(R.drawable.ic_assistant_send), stringResource(R.string.assistant_send, disclosure), Modifier.size(24.dp))
                 }
             }
-        }
         }
     }
 }
@@ -341,6 +340,8 @@ private fun ChatPanel(model: AssistantModel, ui: AssistantState, active: Boolean
                     }
                     if (options && canChangeGrant) {
                         ScopeChoices(ui.grant, model::setGrant)
+                        val epoch by model.connections.changes.collectAsStateWithLifecycle()
+                        EnergyScopeChoice(draft, ui.grant, service, epoch, model::setGrant)
                     }
                 }
             }
@@ -404,24 +405,40 @@ private fun grantSummary(grant: Disclosure): String {
     if (grant == Disclosure.All) return stringResource(R.string.assistant_scope_all)
     val separator = stringResource(R.string.assistant_list_separator)
     val areas = buildList {
-        add(stringResource(R.string.assistant_current_page))
+        if (grant.currentPage) add(stringResource(R.string.assistant_current_page))
         for (area in grant.extra) add(area.label)
     }
     val fields = buildList {
         if (grant.notes) add(stringResource(R.string.assistant_notes))
         if (grant.reasons) add(stringResource(R.string.assistant_reasons))
         if (grant.courseDetails) add(stringResource(R.string.assistant_classes))
+        if (grant.steps) add(uiText("Task steps", "任务步骤"))
+        when (val energy = grant.energy) {
+            EnergyDisclosure.AnyDates -> add(uiText("Energy summaries (up to 28 days per query)", "精力摘要（每次最多 28 天）"))
+            is EnergyDisclosureRange -> add("${energy.from}–${energy.through} (${energy.zoneId}) · " + uiText("energy summary", "精力摘要"))
+            null -> Unit
+        }
     }
-    return stringResource(R.string.assistant_scope_summary, areas.joinToString(separator),
+    return stringResource(R.string.assistant_scope_summary, if (areas.isEmpty()) stringResource(R.string.assistant_none) else areas.joinToString(separator),
         if (fields.isEmpty()) stringResource(R.string.assistant_none) else fields.joinToString(separator))
 }
 
 @Composable
 private fun ScopeChoices(grant: Disclosure, change: (Disclosure) -> Unit) {
+    FlowRow {
+        TextButton({ change(Disclosure.All) }, enabled = grant != Disclosure.All, modifier = Modifier.testTag("assistant-scope-all")) {
+            Text(uiText("Select all", "全选"))
+        }
+        TextButton({ change(Disclosure.None) }, enabled = grant != Disclosure.None, modifier = Modifier.testTag("assistant-scope-none")) {
+            Text(uiText("Select none", "全不选"))
+        }
+        TextButton({ change(Disclosure()) }, enabled = grant != Disclosure()) { Text(uiText("Current page only", "仅当前页")) }
+    }
     CheckRow(stringResource(R.string.assistant_share_notes), grant.notes) { change(grant.copy(notes = !grant.notes)) }
     CheckRow(stringResource(R.string.assistant_share_reasons), grant.reasons) { change(grant.copy(reasons = !grant.reasons)) }
     CheckRow(stringResource(R.string.assistant_share_classes), grant.courseDetails) { change(grant.copy(courseDetails = !grant.courseDetails)) }
+    CheckRow(uiText("Send steps of authorized items", "发送已授权事项的步骤"), grant.steps) { change(grant.copy(steps = !grant.steps)) }
     ReadArea.entries.forEach { area -> CheckRow(area.label, area in grant.extra) {
-        change(grant.copy(extra = if (area in grant.extra) grant.extra - area else grant.extra + area))
+        change(grant.copy(extra = if (area in grant.extra) grant.extra - area else grant.extra + area, currentPage = false))
     } }
 }

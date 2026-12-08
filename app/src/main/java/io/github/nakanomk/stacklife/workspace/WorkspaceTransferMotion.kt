@@ -151,13 +151,13 @@ internal class WorkspaceFlight private constructor(private val slots: Map<String
         Layout(modifier = transform.requiredSize(with(density) { group.width.toDp() }, with(density) { group.height.toDp() })
             .testTag("workspace-transfer").clearAndSetSemantics { hideFromAccessibility() }, content = {
             for (row in tasks) key(row.task.id) {
-                FrostedCard {
+                FrostedCard(Modifier.workspaceCardOutline()) {
                     QueueCardBody(row.task, row.rank, checked = selection?.contains(row.task.id)) {
                         if (multiple) QueueHandleGlyph()
                     }
                 }
             }
-            FrostedCard { FrameCardBody(frame) }
+            FrostedCard(Modifier.workspaceCardOutline()) { FrameCardBody(frame) }
         }) { children, constraints ->
             val rows = Array(tasks.size) { index ->
                 val slot = tasks[index].bounds

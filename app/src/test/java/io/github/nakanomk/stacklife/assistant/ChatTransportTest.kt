@@ -51,13 +51,15 @@ class ChatTransportTest {
         val wireArguments = JsonPrimitive(arguments)
         val cleanCall = """{"id":"call-1","type":"function","function":{"name":"planner_query","arguments":$wireArguments}}"""
         val fullCall = """{"id":"call-1","type":"function","secret_extra":"discard","function":{"name":"planner_query","arguments":$wireArguments,"reasoning":"discard"}}"""
-        server.enqueue(MockResponse(body = reply("""{"role":"assistant","content":null,"tool_calls":[$fullCall],"reasoning":"discard"}""", "tool_calls")))
+        val nextArgs = """{ "kind": "queue", "offset": 3 }"""
+        val nextCall = """{"id":"call-2","type":"function","function":{"name":"planner_query","arguments":${JsonPrimitive(nextArgs)}}}"""
+        server.enqueue(MockResponse(body = reply("""{"role":"assistant","content":null,"tool_calls":[$fullCall,$nextCall],"reasoning":"discard"}""", "tool_calls")))
         val message = transport.complete(connection, messages, tools)
         assertNull(message.content)
         assertEquals(listOf(ModelToolCall("call-1", "planner_query", buildJsonObject {
             put("kind", "current"); put("note", "\"引号\" A")
-        })), message.toolCalls)
-        assertEquals(Json.parseToJsonElement("""{"role":"assistant","content":null,"tool_calls":[$cleanCall]}"""), message.replay)
+        }), ModelToolCall("call-2", "planner_query", Json.parseToJsonElement(nextArgs).jsonObject)), message.toolCalls)
+        assertEquals(Json.parseToJsonElement("""{"role":"assistant","content":null,"tool_calls":[$cleanCall,$nextCall]}"""), message.replay)
         val request = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
         assertNotNull(request.handshake)
         assertEquals("POST", request.method)
@@ -68,12 +70,21 @@ class ChatTransportTest {
         assertEquals(JsonPrimitive(profile.model), body["model"])
         assertEquals(messages, body["messages"])
         assertEquals(tools, body["tools"])
-        assertEquals(JsonPrimitive(false), body["parallel_tool_calls"])
+        assertEquals(JsonPrimitive(true), body["parallel_tool_calls"])
         assertFalse(body.toString().contains(key))
         assertFalse(connection.toString().contains(key))
         server.enqueue(MockResponse(body = reply("""{"role":"assistant","content":"没有安排","reasoning_content":"discard"}""")))
         assertEquals(ModelReply("没有安排", emptyList(), Json.parseToJsonElement("""{"role":"assistant","content":"没有安排"}""").jsonObject),
             transport.complete(connection, messages, tools))
+    }
+
+    private fun exchange(calls: List<String>, results: List<String>) = buildJsonArray {
+        addJsonObject { put("role", "assistant"); put("content", JsonNull); putJsonArray("tool_calls") {
+            for (id in calls) addJsonObject { put("id", id); put("type", "function"); putJsonObject("function") {
+                put("name", "planner_query"); put("arguments", """{"kind":"current"}""")
+            } }
+        } }
+        for (id in results) addJsonObject { put("role", "tool"); put("tool_call_id", id); put("content", "result for $id") }
     }
 
     @Test fun streamsOrderedImagesOnlyOnLatestUserTurnIncludingToolRoundsAndImageOnly() = runBlocking {
@@ -86,10 +97,8 @@ class ChatTransportTest {
                     addJsonObject { put("role", "user"); put("content", "historical image caption") }
                     addJsonObject { put("role", "assistant"); put("content", "old reply") }
                     addJsonObject { put("role", "user"); put("content", prompt) }
-                    addJsonObject { put("role", "assistant"); put("content", JsonNull); putJsonArray("tool_calls") {
-                        addJsonObject { put("id", "t1"); put("type", "function"); putJsonObject("function") { put("name", "planner_query"); put("arguments", "{}") } }
-                    } }
-                    addJsonObject { put("role", "tool"); put("tool_call_id", "t1"); put("content", "{}") }
+                    for (message in exchange(listOf("t1", "t2"), listOf("t1", "t2"))) add(message)
+                    for (message in exchange(listOf("t3"), listOf("t3"))) add(message)
                 }
                 val turn = TurnAttachments(2, selected)
                 validateAttachmentTurn(authorized.profile, conversation, tools, turn)
@@ -137,6 +146,10 @@ class ChatTransportTest {
             blocked(enabled, messages, turn.copy(messageIndex = -1))
             blocked(enabled, injected, null)
             blocked(enabled, messages, turn.copy(entries = emptyList()))
+            for ((calls, results) in listOf(
+                emptyList<String>() to emptyList(), listOf("a", "b") to listOf("a"), listOf("a", "b") to listOf("b", "a"),
+                listOf("a", "b") to listOf("a", "b", "c"), listOf("a", "a") to listOf("a", "a"),
+            )) blocked(enabled, buildJsonArray { add(messages.single()); for (message in exchange(calls, results)) add(message) }, turn)
             blocked(enabled, messages, turn.copy(entries = List(6) { entry }))
             for (bad in listOf(entry.first.copy(bytes = 0), entry.first.copy(width = 2049), entry.first.copy(width = 2),
                 entry.first.copy(mime = "image/svg+xml"), entry.first.copy(mime = "image/jpeg"),

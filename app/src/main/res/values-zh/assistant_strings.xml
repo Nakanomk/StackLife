@@ -7,7 +7,7 @@
     <string name="assistant_message_placeholder">"给日程助理发消息"</string>
     <string name="assistant_send">"发送消息 · %1$s"</string>
     <string name="assistant_send_scope">"%1$s → %2$s"</string>
-    <string name="assistant_scope_all">"按需查询全范围，含笔记、栈帧原因、课名与地点"</string>
+    <string name="assistant_scope_all">"全部业务范围，含笔记、任务步骤、栈帧原因、课名与地点，以及逐日精力摘要（每次查询最多 28 天）。"</string>
     <string name="assistant_confirm_version">"应用方案 %1$d？"</string>
     <string name="assistant_enhanced_review">"本批更改需要加强确认。一起应用所列差异？"</string>
     <string name="assistant_review_only">"将已核对的差异应用到本机？"</string>
@@ -16,7 +16,7 @@
     <string name="assistant_loading_settings">"正在读取本机服务配置，尚未联网。"</string>
     <string name="assistant_offline_help">"手动日程可离线使用。配置模型服务后再发送，草稿留在本机。"</string>
     <string name="assistant_proposal_help">"以下差异由本机计算；应用只提交这一份提案，放弃不会写入。"</string>
-    <string name="assistant_privacy_help">"点发送即为本条消息选用所示范围。接收服务按需查询；可在「调整数据范围」收窄。查看历史不联网。"</string>
+    <string name="assistant_privacy_help">"点发送使用所示范围，业务数据按需查询。选定的范围在此对话内保留；新建或续聊时默认全选。查看历史不联网。"</string>
     <string name="assistant_page_title">"%1$s助理"</string>
     <string name="assistant_notice_description">"%1$s与说明"</string>
     <string name="assistant_expanded">"已展开"</string>
@@ -29,7 +29,6 @@
     <string name="assistant_share_classes">"发送课程名与地点"</string>
     <string name="assistant_not_connected">"尚未连接模型服务"</string>
     <string name="assistant_preview">"变更预览 · 尚未写入"</string>
-    <string name="assistant_change">"%1$s：%2$s → %3$s"</string>
     <string name="assistant_empty_hint">"可以询问当前日程，也可以描述想做的更改。"</string>
     <string name="assistant_configure_service">"配置模型服务"</string>
     <string name="assistant_saving">"正在保存已确认的更改…"</string>
@@ -54,7 +53,7 @@
     <string name="assistant_model_name">"模型名称"</string>
     <string name="assistant_keep_key">"API Key（留空保留原密钥）"</string>
     <string name="assistant_anthropic_key">"使用绑定工作区的 Anthropic API Key。"</string>
-    <string name="assistant_service_privacy">"保存配置不联网。点发送时消息直接发往%1$s；默认可按需查询全业务范围，包括笔记、栈帧原因、课程名和地点。发送前可收窄范围。密钥在本机加密保存，仅通过鉴权头发送。"</string>
+    <string name="assistant_service_privacy">"保存配置不联网。点发送时消息直接发往%1$s；默认可按需查询全部业务范围，含笔记、步骤、栈帧原因、课名与地点及每日精力摘要。发送前可收窄范围。密钥在本机加密保存，仅用于鉴权头。"</string>
     <string name="assistant_save_service">"保存服务配置"</string>
     <string name="assistant_remove_service">"移除本机配置"</string>
     <string name="assistant_remove_service_title">"移除模型服务？"</string>
@@ -68,7 +67,7 @@
     <string name="assistant_empty_history">"暂无对话记录"</string>
     <string name="assistant_view_conversation">"查看对话"</string>
     <string name="assistant_local_record">"本机记录"</string>
-    <string name="assistant_history_recipient">"续聊将携带最近的对话文字 → %1$s · %2$s"</string>
+    <string name="assistant_history_recipient">"续聊接收方：%1$s · %2$s。默认携带最近的对话文字，收窄范围则不携带；不会复用旧审批。"</string>
     <string name="assistant_repair_to_continue">"修复服务配置后继续聊"</string>
     <string name="assistant_configure_to_continue">"配置模型服务以继续聊"</string>
     <string name="assistant_delete_title">"删除这段对话？"</string>
