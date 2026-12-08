@@ -58,6 +58,7 @@ android {
         // Existing localized-message fixtures use Chinese; resolver tests exercise both languages explicitly.
         it.systemProperty("user.language", "zh")
         it.systemProperty("user.country", "CN")
+        it.systemProperty("stacklife.measureUnitTests", providers.gradleProperty("stacklifeMeasureUnitTests").getOrElse("false"))
     }
     sourceSets.getByName("androidTest").assets.directories.add("schemas")
     if (providers.gradleProperty("stacklifeGalleryTest").orNull == "true") {

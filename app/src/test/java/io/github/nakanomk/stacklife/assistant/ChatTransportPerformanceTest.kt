@@ -16,6 +16,8 @@ class ChatTransportPerformanceTest {
     private val names = setOf("planner_query", "planner_propose")
     private val response = Response.Builder().request(Request.Builder().url(profile.baseUrl).build())
         .protocol(Protocol.HTTP_1_1).code(200).message("OK")
+    private val measuring = java.lang.Boolean.getBoolean("stacklife.measureUnitTests")
+    private val rounds = if (measuring) -5 until 30 else 0..0
 
     private fun report(stage: String, bytes: Int, ns: LongArray) {
         ns.sort()
@@ -24,17 +26,16 @@ class ChatTransportPerformanceTest {
 
     private fun measureRequest(label: String, messages: JsonArray) {
         val expected = """{"model":"fixture-model","messages":$messages,"tools":$plannerToolDefinitions,"stream":false,"parallel_tool_calls":true}""".encodeToByteArray()
-        val ns = LongArray(30)
-        for (i in -5 until ns.size) {
+        val ns = if (measuring) LongArray(30) else null
+        for (i in rounds) {
             Buffer().use { sink ->
-                val start = System.nanoTime()
+                val start = if (ns != null && i >= 0) System.nanoTime() else 0L
                 prepareBody(profile, messages, plannerToolDefinitions, null).writeTo(sink)
-                val elapsed = System.nanoTime() - start
-                if (i >= 0) ns[i] = elapsed
-                if (i == ns.lastIndex) assertArrayEquals(expected, sink.readByteArray())
+                if (ns != null && i >= 0) ns[i] = System.nanoTime() - start
+                if (i == rounds.last) assertArrayEquals(expected, sink.readByteArray())
             }
         }
-        report("assemble_write/$label", expected.size, ns)
+        ns?.let { report("assemble_write/$label", expected.size, it) }
     }
 
     private fun measureReply(label: String, name: String, arguments: String) {
@@ -42,21 +43,20 @@ class ChatTransportPerformanceTest {
         val bytes = """{"choices":[{"finish_reason":"tool_calls","message":$message}]}""".encodeToByteArray()
         val expected = ModelToolCall("q1", name, Json.parseToJsonElement(arguments).jsonObject)
         val replay = Json.parseToJsonElement(message)
-        val ns = LongArray(30)
-        for (i in -5 until ns.size) {
+        val ns = if (measuring) LongArray(30) else null
+        for (i in rounds) {
             response.body(bytes.toResponseBody()).build().use {
-                val start = System.nanoTime()
+                val start = if (ns != null && i >= 0) System.nanoTime() else 0L
                 val reply = readReply(it, names, "fixture-only-bearer")
                 val actual = reply.toolCalls.single()
-                val elapsed = System.nanoTime() - start
-                if (i >= 0) ns[i] = elapsed
-                if (i == ns.lastIndex) {
+                if (ns != null && i >= 0) ns[i] = System.nanoTime() - start
+                if (i == rounds.last) {
                     assertEquals(expected, actual)
                     assertEquals(replay, reply.replay)
                 }
             }
         }
-        report("read_arguments/$label", bytes.size, ns)
+        ns?.let { report("read_arguments/$label", bytes.size, it) }
     }
 
     @Test fun smallQueryTurn() {

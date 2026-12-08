@@ -78,11 +78,10 @@ class EnergyLearnerTest {
     @Test fun fiftySixDaysByThirtyObservationsReportTrainingTime() {
         val rows = (44L..99).flatMap { day -> (1..30).map { n -> sample(day, "$day:$n", minutes = 30).copy(feltEffort = NORMAL) } }
         val reviews = rows.associate { it.recordedDay to DailyEnergyReview(3) }
-        val start = System.nanoTime()
+        val start = if (java.lang.Boolean.getBoolean("stacklife.measureUnitTests")) System.nanoTime() else null
         val c = EnergyLearner.capacity(target, rows, reviews)
         val suggestion = EnergyLearner.suggest(target, "series", "family", rows)
-        val micros = (System.nanoTime() - start) / 1000
-        println("EnergyLearner 56 days × 30 observations: capacity + suggestion = $micros µs")
+        if (start != null) println("EnergyLearner 56 days × 30 observations: capacity + suggestion = ${(System.nanoTime() - start) / 1000} µs")
         assertEquals(EnergyCapacity(56, 60.0, 60.0, 60.0), c)
         assertEquals(NORMAL to 1680, suggestion)
     }
