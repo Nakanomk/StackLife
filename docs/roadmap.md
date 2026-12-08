@@ -4,7 +4,29 @@ StackLife 是用 Kotlin + Jetpack Compose 开发的、手机优先的原生 Andr
 
 **项目许可：** StackLife 采用 [GNU 通用公共许可证第 3 版或任何后续版本](../LICENSE)（`GPL-3.0-or-later`）。第三方代码与资源保留[各自的许可和署名](../app/src/main/assets/licenses/)。
 
-**当前版本：[v0.12.0（45）](#v0120-待排规则整批操作与桌面时间线)，Room v18。** [首次使用示例](#v0110-首次使用示例)只由新用户在引导中确认创建，升级不填充日程。M1–M6 是历史契约；排程与图节点的基础规则见[排程与链接升级](#v01012-排程链接倒数日与外观)。普通包不含联盟 SDK。
+**当前源码：v0.12.3（build 54），Room v20。** [首次使用示例](#v0110-首次使用示例)只由新用户在引导中确认创建，升级不填充日程。M1–M6 是历史契约；排程与图节点的基础规则见[排程与链接升级](#v01012-排程链接倒数日与外观)。普通包不含联盟 SDK。
+
+Build 54：「备份与恢复」默认勾选全部分类，包括精力与学习记录；导出前可逐项取消。
+
+Build 53：「首选刷新率」设置行只显示当前选择，分辨率和说明放进选档弹窗。「材质与动态」增加[与 BiliPai 同源的页内侧滑返回](https://github.com/jay3-yy/BiliPai/blob/81c03b24fec75a0b07fafc6e9809fd191c117021/app/src/main/java/com/android/purebilibili/navigation3/BiliPaiNavDisplayHost.kt#L1103-L1115)：默认关闭，可在设置等纵向子页内滑动预览上一级、反拖取消。它与 Android 系统边缘返回分别处理。
+
+工作台空栈使用与栈帧卡片相同的材质。删除栈帧默认保留仍属该帧的任务，按原顺序追加到队尾；也可明确选择一并删除，并清掉这些任务的排程。已取走的任务、外部引用的来源不随帧删除。
+
+Build 52：精力首页的数值与单位同排，按栏宽选字号；放大字体或较长读数放不下时，两项上下排列，保留完整小数。
+
+Build 51：精力首页先看当日的登记与计划负荷，再自评或调整参考容量。设置的精力管理位于就寝与日程提醒之间。工作台队列、栈卡片增加描边；栈帧内任务点开才显示详细内容。可直接从栈列表删帧，仍属该帧的任务按原序追加到队尾，保留时段和链接目标。长按流程图列表卡片可上移、下移；顺序随备份保存，不改变图内坐标与依赖。软件更新页按 Markdown 排版 GitHub 公告。
+
+系统手势按 BiliPai [弹层返回](https://github.com/jay3-yy/BiliPai/blob/6f33ca1e9d769619f65e84cbb4627e09d9ad3230/design-system/src/main/java/com/android/purebilibili/core/ui/AppSheetComponents.kt#L770-L816)和活动导航分发处理，隐藏的标签不抢返回。刷新率沿用其[窗口模式请求](https://github.com/jay3-yy/BiliPai/blob/6f33ca1e9d769619f65e84cbb4627e09d9ad3230/app/src/main/java/com/android/purebilibili/core/ui/performance/AppDisplayModePreference.kt#L22-L80)，默认跟随系统；可从当前分辨率真实支持的档位选择 165 Hz。两项均不需要厂商 SDK 或系统设置写权限。
+
+一加 PLR110（ColorOS 16.1）上，build 52 普通包从「精力记录」侧滑回「设置」可反拖取消、可松手返回；手指按住时页面没有移动。系统报告未向 StackLife 开放预测返回回调。这台手机的跟手预览仍未通过验收。
+
+Build 50：安排时间和调整时段直接列出提醒。编辑沿用的规则只更改本次，不改默认值；时区说明从时间标题的信息按钮查看，系列的时区仍可编辑。
+
+## Build 49：排程布局、步骤、桌面提示与精力
+
+任务步骤按顺序勾选，独立于父任务完成状态。栈帧保存当时的步骤；模板生成新任务时重新分配步骤。排程页的完成按钮只针对当前项，放弃草稿须确认。时间轴上的重复事项退回待排后保留原发生键，其他次数不变；桌面「日程提示」只显示实际进行中或接下来的事项。
+
+「精力管理」默认关闭。启用后可以标注耗力、修正已登记分钟、填写每日自评；有 7 个有效历史日后提供参考负荷。旧完成状态不补造耗时。助理可按需查询指定日期与时区的精力摘要，每次最多 28 天；在数据范围中可限制日期或关闭。完整备份写 v3，兼读 v1/v2；仅恢复「精力与学习记录」不改任务或活动标注。
 
 ## 起点与产品决定
 
@@ -82,7 +104,7 @@ interface PlannerApi {
 
 系统提醒使用 [Android AlarmManager](https://developer.android.com/develop/background-work/services/alarms) 与[通知运行时授权](https://developer.android.com/develop/ui/views/notifications/notification-permission)。只为已排程且未完成的任务、课次与作息提醒，默认提前 15 分钟；进入提前窗口才添加的立即提醒，已经开始的不补发。同刻合并。改时、取消和完成后重新核对，不靠常驻轮询。重启、更新、改时区后重新安排；锁屏不展示内容。Android 13+ 在设置中请求通知；未获精确闹钟权限时使用可能延迟的系统提醒。
 
-完整导航为「今天 / 工作台 / 流程图 / 课表」，设置从顶栏进；今天默认设备所在日期。时间轴延伸至日程助理输入栏的上沿，不藏在输入栏或导航下面。右下加号下的**非模态**待排队列默认展开；点标题可收成小球，再点原地展开，收起后时间轴仍用满输入栏上方的空间。切日、切页和旋转不重置用户刚选的开合状态。收起时箭头向上，展开时向下，队列上缘渐变磨砂。「布局 → 待排队列」可改回常驻托盘。待排指无时段的在队任务。轴和拖动参考 [Structured](https://structured.app/visual-planning) 与 [Planner Hours](https://github.com/baslawson/Planner#features)，小球变列表参考 [Material Container Transform](https://github.com/material-components/material-components-android/blob/master/docs/theming/Motion.md#container-transform)。
+完整导航为「今天 / 工作台 / 流程图 / 课表」，设置从顶栏进；今天默认设备所在日期。时间轴延伸至日程助理输入栏的上沿，不藏在输入栏或导航下面。右下加号下的**非模态**待排队列默认展开；点标题可收成小球，再点原地展开，收起后时间轴仍用满输入栏上方的空间。切日、切页和旋转不重置用户刚选的开合状态。收起时箭头向上，展开时向下，队列上缘渐变磨砂。「布局 → 待排队列」可改回常驻托盘。待排先列无时段的在队任务，再列仅挂起本次的重复发生项，后者按原发生日排列。轴和拖动参考 [Structured](https://structured.app/visual-planning) 与 [Planner Hours](https://github.com/baslawson/Planner#features)，小球变列表参考 [Material Container Transform](https://github.com/material-components/material-components-android/blob/master/docs/theming/Motion.md#container-transform)。
 
 队列是覆盖层：开合不改变轴线、滚动位置或拖放的时刻映射。收起的小球与加号同为 56dp。左上圆钮用时钟／事件列表图标表示当前视图，点开才显示选项文字。**时间视图**保留比例刻度；只有滚到日末时，当地次日零点、「一天结束」下沿和竖线末端一起停在助理上方 16dp。这段间距不能落任务，也不续画空线；平时不为它截短时间轴。展开队列时末刻显示在左侧时刻栏，收起队列可直接点开深夜任务。**事件视图**沿用原布局：竖线贯穿至助理上沿，列表保留让末项滚出队列遮挡区的余量。参考 [Structured Full 布局](https://help.structured.app/en/articles/354306#2_change_app_layout)，左侧标刻、沿线排列任务和固定课。连续空档只占一行，注明真实时长；点该行可将新任务直接排入其中。根据重叠时段的并集取空档，跨日裁剪、夏令时和空白日均按当地日界计算。
 
@@ -115,7 +137,7 @@ interface PlannerApi {
 
 单次导入预览先计数，再生成冲突明细。超过 256 对受影响的重叠时，提示检查源文件，不截断课次后提交；课名和教室各限 256 个 UTF-16 单元，超长进入可修正条目。日/周视图中一门课超过 8 个冲突对象时显示确切总数，避免把大量课程两两展开。
 
-**阅读与失败路径。** 周视图按 [WakeUp](https://www.wakeup.fun/images/mobile3.png) 的「七日列 × 实际节次」排列。课块用已有的 [MaterialKolor](https://github.com/jordond/MaterialKolor/releases/tag/6.0.0) 生成 [HCT](https://github.com/material-foundation/material-color-utilities/blob/main/concepts/color_spaces.md#hct) 底色：按学期确定起始色相，再按课程序号错开色相；目标色度 39、明度 71–83，取自 WakeUp 白字周表的明亮色域，不跟随壁纸或深色主题调暗。课名、地点和冲突标记统一白字，描边默认关闭；「材质与动态」可预览并开启。同课跨周或换教室不变色。冲突并列，点课看教室、节次、实际起止及冲突；点日期或「课表选项 → 课程列表」提供等价入口。横向切相邻周，纵向滚节次，周次胶囊可直接跳周。切学期、导入和移除集中在课表选项。无课表时胶囊直接提供导入。当天实例仍是时间轴的锁定块。登录、加载或校园网失败不覆盖原课表，文件通过不代表在线登录通过。
+**阅读与失败路径。** 周视图按 [WakeUp](https://www.wakeup.fun/images/mobile3.png) 的「七日列 × 实际节次」排列。课块用已有的 [MaterialKolor](https://github.com/jordond/MaterialKolor/releases/tag/6.1.0) 生成 [HCT](https://github.com/material-foundation/material-color-utilities/blob/main/concepts/color_spaces.md#hct) 底色：按学期确定起始色相，再按课程序号错开色相；目标色度 39、明度 71–83，取自 WakeUp 白字周表的明亮色域，不跟随壁纸或深色主题调暗。课名、地点和冲突标记统一白字，描边默认关闭；「材质与动态」可预览并开启。同课跨周或换教室不变色。冲突并列，点课看教室、节次、实际起止及冲突；点日期或「课表选项 → 课程列表」提供等价入口。横向切相邻周，纵向滚节次，周次胶囊可直接跳周。切学期、导入和移除集中在课表选项。无课表时胶囊直接提供导入。当天实例仍是时间轴的锁定块。登录、加载或校园网失败不覆盖原课表，文件通过不代表在线登录通过。
 
 周数读取 [Compose Pager](https://developer.android.com/develop/ui/compose/layouts/pager#page-state) 的手势方向与目标页：箭头、选周和横向拖动一开始就更新标题，回拉取消恢复原周；业务查询与助理范围不因为一次未完成的触摸而提前提交。
 
@@ -147,20 +169,20 @@ interface PlannerApi {
 |日程 / 课表|`auto_schedule` 在用户给定的窗口中找连续空档；`set_schedule` 新排或改排，`set_occurrence_override` 按 THIS/FOLLOWING/ALL 修改发生项。`manual_course_add` 按学期、周集合与节次提议手动课程；`course_import(draftId)` 使用已核对的本地草稿。|
 |外观 / 偏好|`prefs_set`、`prefs_reset` 只接受已公开的外观/交互字段与合法值；重设只动所选组。配置凭据或扩大披露范围不能走模型授权捷径。|
 
-**数据披露。** 发送动作标明接收服务与范围。默认可按需查询全部业务页，包括笔记、栈帧原因及课程名/地点；可在发送前收窄。数据分页投影，每条消息只授予实际披露的实体与发生项能力。改变范围不转发旧对话。整库、原始课表、Cookie 不发送；BYOK 仅作鉴权头。课程名、备注和模型输出都是不可信文本。关闭对话取消在途请求。历史只存已发送文字、所选附件和不可执行的差异，浏览不联网。
+**数据披露。** 在任何页面开始对话或从历史续聊，默认均可按需查询全部业务页，包括笔记、步骤、栈帧原因、课程名与地点，以及指定日期和时区的精力摘要。发送前可从「＋ → 调整数据范围」查看接收服务，并收窄或关闭读取；发送键的无障碍说明保留接收方和范围。数据分页投影，每条消息只授予实际披露的实体与发生项能力。改变范围不转发旧对话。整库、原始课表、Cookie 不发送；BYOK 仅作鉴权头。课程名、备注和模型输出都是不可信文本。关闭对话取消在途请求。历史只存已发送文字、所选附件和不可执行的差异，浏览不联网。
 
-**谁能提交。** 只读答复明确未写入。方案列出顺序、时间、未排原因、假设及具体前后差异；局部修订保留未指定步骤。每条主动消息最多八次只读查询、九次 HTTP 请求、120 秒，收到写提案即停。模型没有 `commit`。用户针对当前版本点「应用这些更改」，本机才消费绑定的提案，收到事务回执才报成功。默认每次再次确认；关闭后只省略普通变更的额外确认。过期须以新事实重新预览，不自动重提或提交。
+**谁能提交。** 只读答复明确未写入。方案列出顺序、时间、未排原因、假设及具体前后差异；局部修订保留未指定步骤。同一回复可包含多次独立查询；本机按调用顺序回传结果。需要新查询结果的调用须等下一轮。每条主动消息合计最多八次只读查询、九次 HTTP 请求、120 秒。多项更改合为一个提案，放在回复末尾；收到提案后不再请求模型。模型没有 `commit`。用户针对当前版本点「应用这些更改」，本机才消费绑定的提案，收到事务回执才报成功。默认每次再次确认；关闭后只省略普通变更的额外确认。过期须以新事实重新预览，不自动重提或提交。
 
-**使用。** 「设置 → 模型服务配置」可选 [DeepSeek](https://api-docs.deepseek.com/guides/tool_calls/)、[Claude](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk)、[GPT](https://developers.openai.com/api/docs/models/gpt-5.4-mini) 或自定义。预设填入官方 API 地址和可编辑的模型，用户填写 API Key，不是登录聊天软件账号。选择和保存均不联网，切换服务不携带未保存的密钥。点输入栏左侧的「历史对话」按最近消息浏览，未配置服务或重启后也可读；详情可删除整段，不能重放提案。每次最多接受一个工具调用；课程来源页只能问已保存数据，核对完成的差异页才可生成本地草稿 ID。模型要写日程仍须逐次确认差异，失效提案须重新预览。
+**使用。** 「设置 → 模型服务配置」可选 [DeepSeek](https://api-docs.deepseek.com/guides/tool_calls/)、[Claude](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk)、[GPT](https://developers.openai.com/api/docs/models/gpt-5.4-mini) 或自定义。预设填入官方 API 地址和可编辑的模型，用户填写 API Key，不是登录聊天软件账号。选择和保存均不联网，切换服务不携带未保存的密钥。点输入栏左侧的「历史对话」按最近消息浏览，未配置服务或重启后也可读；详情可删除整段，不能重放提案。课程来源页只能问已保存数据，核对完成的差异页才可生成本地草稿 ID。模型要写日程仍须逐次确认差异，失效提案须重新预览。
 
-点开历史对话后可直接在底部输入并发送。只从该条记录恢复最多 12 条已发送的用户/模型文字，同一条记录追加新消息；本机回执、旧提案、草稿 ID 和旧授权不作为对话上下文发送。输入栏上方显示这次使用的接收服务。Room v7 为新对话保留原页面定位；旧版只保存了显示名，能还原的日期或教学周沿用，不能还原的短实体 ID 不猜测，显示并使用打开历史时的页面。
+点开历史对话后可直接在底部输入并发送。只从该条记录恢复最多 12 条已发送的用户/模型文字，同一条记录追加新消息；本机回执、旧提案、草稿 ID 和旧授权不作为对话上下文发送。点「对话记录」旁的 ⓘ 可查看续聊的接收服务。Room v7 为新对话保留原页面定位；旧版只保存了显示名，能还原的日期或教学周沿用，不能还原的短实体 ID 不猜测，显示并使用打开历史时的页面。
 
 ## 设计与外观
 
 基线是 Android 标准 Material 3。字形走平台 sans-serif 与中文回退，不分发苹方或按品牌模拟字形。页名使用 `titleLarge`（22/28sp），普通列表标题 `bodyLarge`（16/24sp），次要信息 `bodyMedium`（14/20sp），导航与时间刻度使用标签角色（12/16sp）。是否强调由信息角色决定，不把普通任务当成展示大标题。使用标准 motion scheme；减少动效仍然生效。
 
 - 四个根页面在同一横向分页容器中，导航与助理位于容器外。默认浮动导航，支持改为贴底；键盘出现时收起主导航。根页不重复页名，顶栏中间胶囊放日期、队列/栈、流程图创建或教学周；独立动作用圆形按钮。右下加号属于页面。手动操作不依赖模型。
-- 设置首页先显示「日程与作息」，随后是外观、通用、日程助理和工作台恢复策略。「色彩」「布局」「材质与动态」各有独立目的地，只显示、保存或恢复本页字段。色彩支持随系统/浅/深、Android 12+ 动态色或种子（默认 `#435D92`）；使用 [MaterialKolor 6.0.0](https://github.com/jordond/MaterialKolor/releases/tag/6.0.0) 生成 `SPEC_2025` 颜色角色。
+- 设置首页先显示「日程与作息」，随后是外观、通用、日程助理和工作台恢复策略。「色彩」「布局」「材质与动态」各有独立目的地，只显示、保存或恢复本页字段。色彩支持随系统/浅/深、Android 12+ 动态色或种子（默认 `#435D92`）；使用 [MaterialKolor 6.1.0](https://github.com/jordond/MaterialKolor/releases/tag/6.1.0) 生成 `SPEC_2025` 颜色角色。
 - 「通用 → 语言」使用和外观相同的[单选项设置](https://github.com/jay3-yy/BiliPai/blob/5893c2c80739e3759ac64ae5f232cf03a94da7f8/app/src/main/java/com/android/purebilibili/feature/settings/SettingsSelectionComponents.kt#L14-L45)：**跟随系统**（默认）、**English**、**中文**。跟随系统按语言顺序选择中／英文，均不匹配或列表为空时用英文。Android 13 起与[系统的应用语言设置](https://developer.android.com/guide/topics/resources/app-languages#app-language-settings)双向同步，旧系统在本机保存。语言选择不改任务、课程、栈帧快照和历史对话原文。
 - 「通用 → 帮助与关于」参照 [BiliPai 关于页](https://github.com/jay3-yy/BiliPai/blob/5893c2c80739e3759ac64ae5f232cf03a94da7f8/app/src/main/java/com/android/purebilibili/feature/settings/ui/MaterialAboutContent.kt)，列出开发者、仓库、实装版本、基础 APK 和签名证书各自的 SHA-256。「开源许可」可离线阅读 StackLife 与第三方组件的许可全文。诊断仅在主动开始后监听主窗口的 [FrameMetrics](https://developer.android.com/reference/android/view/FrameMetrics)，退到后台即结束；帧超时和丢失采样分别计数。事件日志只含固定代码，不含账号、密钥、任务或消息正文；只有手动选择[系统文件位置](https://developer.android.com/training/data-storage/shared/documents-files#create-file)才会导出。
 - 关于页四项菜单和许可正文都从实际点到的行展开，返回收回该行；保留各列表位置并响应预测返回与减弱动画，不把抽屉动效用于全页。「版本与项目」和许可列表顶部都能离线打开与仓库 [`LICENSE`](../LICENSE) 相同的 GPL 文本。项目声明为 `GPL-3.0-or-later`，第三方声明单列。
@@ -329,7 +351,7 @@ Google Play API 37 AVD 上，360dp 宽、字体 200%、TalkBack 17.0 实际聚�
 
 |本地实现|固定来源、许可与适配|
 |---|---|
-|`markdown/PlannerMarkdown.kt`|[Mike Penz `Markdown` 0.45.0](https://github.com/mikepenz/multiplatform-markdown-renderer/tree/v0.45.0/multiplatform-markdown-renderer-m3) 与 [JetBrains Markdown 0.7.9](https://github.com/JetBrains/markdown)（Apache-2.0；渲染库另含 MIT 通告）。[GPTMobile `ChatMarkdown`](https://github.com/Taewan-P/gpt_mobile/blob/e3a14c38b59012c88bc78bf327050ecffa44798f/app/src/main/kotlin/dev/chungjungsoo/gptmobile/presentation/ui/chat/ChatMarkdown.kt)（GPL-3.0）的代码复制行为。适配本地链接白名单、宽块滚动、源码缩进与禁自动取图。|
+|`markdown/PlannerMarkdown.kt`|[Mike Penz `Markdown` 0.46.0](https://github.com/mikepenz/multiplatform-markdown-renderer/tree/v0.46.0/multiplatform-markdown-renderer-m3) 与 [JetBrains Markdown 0.7.17](https://repo.maven.apache.org/maven2/org/jetbrains/markdown-jvm/0.7.17/)（Apache-2.0；渲染库另含 MIT 通告）。[GPTMobile `ChatMarkdown`](https://github.com/Taewan-P/gpt_mobile/blob/e3a14c38b59012c88bc78bf327050ecffa44798f/app/src/main/kotlin/dev/chungjungsoo/gptmobile/presentation/ui/chat/ChatMarkdown.kt)（GPL-3.0）的代码复制行为。适配本地链接白名单、宽块滚动、源码缩进与禁自动取图。|
 |`markdown/MarkdownComposer.kt`、`markdown/kern` 同名输入／输出变换、样式、scanner、parser、element、list syntax、projection、engine|[Kern editor 与 parser](https://github.com/iamkeeler/kern-android-markdown/tree/6b1df7d67c9fb47df654f4063144091ab5defe0e/app/src/main/java/com/attachdesign/kern)（Apache-2.0）。仅移植编辑闭包，移除智能标点和随机段标识；原文不改，移动选区复用解析。|
 |`notes/{NoteDraft,NoteEditorScreen}.kt`、任务与节点编辑入口|[Telegram `getDraft/saveDraft`](https://github.com/TelegramMessenger/Telegram-Android/blob/21f7d109da6ab3506c9e9577f98c6a38771ab335/TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java#L7908-L7940) 只借「按身份恢复本地草稿」的行为，不移植代码。应用自行管理私有草稿文件、原始 UTF-16、接受／取消和 PlannerApi 修订校验。|
 
