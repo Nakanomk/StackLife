@@ -60,6 +60,8 @@ sdkmanager 'platform-tools' 'platforms;android-37.2' 'build-tools;37.0.0'
 
 版本标签采用 `vX.Y.Z`，须为带注释的标签，指向已推送到 `main` 的源码提交。`X.Y.Z` 对应 `versionName`；标签注释会用作 Release 说明。从 `main` 手动运行[发布工作流](https://github.com/Nakanomk/StackLife/actions/workflows/release.yml)，明确选择 `stable` 或 `beta`。两者使用同一包名、构建变体和签名；渠道只控制发布标记。工作流按标签构建，在独立任务中签名和测试；已存在的同名 Release 不会被覆盖。
 
+从 Markdown 文件建标签时，使用 `git tag -a "$tag" --cleanup=verbatim -F "$notes" "$source"`。这样以 `#` 开头的标题也会写进标签注释。
+
 本地 `preview` 用本机 debug 签名，CI 构建阶段用 runner 临时签名。可覆盖更新的 APK 从 [Releases](https://github.com/Nakanomk/StackLife/releases) 下载。正式版和测试版的文件名都以 `-preview.apk` 结尾，渠道以 Release 标记为准。`SHA256SUMS` 校验 APK 和 `BUILD-INFO.json` 的文件内容；`BUILD-INFO.json` 记录源码提交、标签和 Actions 运行链接。
 
 用 Android build-tools 检查 APK 的签名，例如：
