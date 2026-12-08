@@ -4,9 +4,9 @@ StackLife 是为 Android 手机设计的离线日程工具。用队列决定先�
 
 [![Android 8.0 及以上](https://img.shields.io/badge/Android-8.0%2B-356345)](app/build.gradle.kts) [![GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE) [![Android CI](https://github.com/Nakanomk/StackLife/actions/workflows/android-ci.yml/badge.svg?branch=main)](https://github.com/Nakanomk/StackLife/actions/workflows/android-ci.yml)
 
-## [下载 Android APK](https://github.com/Nakanomk/StackLife/releases/download/v0.12.0/StackLife-0.12.0-preview.apk)
+## [下载 Android APK](https://github.com/Nakanomk/StackLife/releases/download/v0.12.3/StackLife-0.12.3-preview.apk)
 
-**0.12.0 正式版** · [本版更新说明](https://github.com/Nakanomk/StackLife/releases/tag/v0.12.0) · [历史版本](https://github.com/Nakanomk/StackLife/releases) · [从源码构建](#从源码构建)
+**0.12.3 正式版** · [本版更新说明](https://github.com/Nakanomk/StackLife/releases/tag/v0.12.3) · [历史版本](https://github.com/Nakanomk/StackLife/releases) · [从源码构建](#从源码构建)
 
 ## 初次使用
 
@@ -20,14 +20,14 @@ StackLife 是为 Android 手机设计的离线日程工具。用队列决定先�
 
 <table>
 <tr>
-<td align="center" width="33%"><a href="docs/images/today.png"><img src="docs/images/today.png" width="240" alt="今天时间轴上，整理阅读笔记排在 10:00，阅读一章仍在待排队列"></a><br>今天 · 时间轴</td>
-<td align="center" width="33%"><a href="docs/images/workspace.png"><img src="docs/images/workspace.png" width="240" alt="工作台按优先顺序列出三项任务、时长和已安排的时段"></a><br>工作台 · 队列</td>
-<td align="center" width="33%"><a href="docs/images/stack.png"><img src="docs/images/stack.png" width="240" alt="临时讨论栈帧中保留了整理资料和完善提纲两项工作"></a><br>工作台 · 栈</td>
+<td align="center" width="33%"><a href="docs/images/today.webp"><img src="docs/images/today.webp" width="240" alt="今天时间轴上，整理阅读笔记排在 10:00，阅读一章仍在待排队列"></a><br>今天 · 时间轴</td>
+<td align="center" width="33%"><a href="docs/images/workspace.webp"><img src="docs/images/workspace.webp" width="240" alt="工作台按优先顺序列出三项任务、时长和已安排的时段"></a><br>工作台 · 队列</td>
+<td align="center" width="33%"><a href="docs/images/stack.webp"><img src="docs/images/stack.webp" width="240" alt="临时讨论栈帧中保留了整理资料和完善提纲两项工作"></a><br>工作台 · 栈</td>
 </tr>
 <tr>
-<td align="center"><a href="docs/images/graph.png"><img src="docs/images/graph.png" width="240" alt="报告准备画布上，查阅资料、整理提纲、撰写初稿按依赖连线"></a><br>流程图</td>
-<td align="center"><a href="docs/images/timetable.png"><img src="docs/images/timetable.png" width="240" alt="示例学期周表中，周一、周三和周五各有一门课"></a><br>课表</td>
-<td align="center"><a href="docs/images/countdowns.png"><img src="docs/images/countdowns.png" width="240" alt="作品展示还有 14 天，开始阅读已累计 30 天，周末出行还有 7 天"></a><br>倒数日</td>
+<td align="center"><a href="docs/images/graph.webp"><img src="docs/images/graph.webp" width="240" alt="报告准备画布上，查阅资料、整理提纲、撰写初稿按依赖连线"></a><br>流程图</td>
+<td align="center"><a href="docs/images/timetable.webp"><img src="docs/images/timetable.webp" width="240" alt="示例学期周表中，周一、周三和周五各有一门课"></a><br>课表</td>
+<td align="center"><a href="docs/images/countdowns.webp"><img src="docs/images/countdowns.webp" width="240" alt="作品展示还有 14 天，开始阅读已累计 30 天，周末出行还有 7 天"></a><br>倒数日</td>
 </tr>
 </table>
 
